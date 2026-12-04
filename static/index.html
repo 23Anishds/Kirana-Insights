@@ -1,0 +1,886 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Kirana Insight</title>
+  
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet" />
+
+  <!-- Tailwind CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: "class",
+      theme: {
+        extend: {
+          colors: {
+            primary: "#0F766E",
+            "primary-hover": "#115E59",
+            "primary-container": "#005C55",
+            "on-primary": "#FFFFFF",
+            surface: "#FAF8FF",
+            "surface-container": "#EAEDFF",
+            "surface-container-high": "#E2E7FF",
+            "surface-container-low": "#F2F3FF",
+            "surface-container-lowest": "#FFFFFF",
+            "on-surface": "#131B2E",
+            "on-surface-variant": "#3E4947",
+            outline: "#6E7977",
+            "outline-variant": "#BDC9C6",
+            error: "#DC2626",
+            "error-container": "#FEF2F2",
+            "error-border": "#FECACA",
+            warning: "#D97706",
+            "warning-container": "#FEF3C7",
+            "warning-border": "#FDE68A",
+            ok: "#16A34A",
+            "ok-container": "#DCFCE7",
+            "ok-border": "#BBF7D0",
+            forecast: "#2563EB",
+            "forecast-container": "#EFF6FF"
+          },
+          fontFamily: {
+            sans: ['"Plus Jakarta Sans"', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="bg-slate-50 text-on-surface antialiased min-h-screen flex flex-col lg:flex-row overflow-x-hidden">
+
+  <!-- ===================================================================
+       DESKTOP FIXED LEFT SIDEBAR (1024px+, 240px wide)
+       =================================================================== -->
+  <aside class="hidden lg:flex flex-col w-60 bg-white border-r border-slate-200 fixed top-0 bottom-0 left-0 z-40 p-5 justify-between select-none">
+    <div class="flex flex-col gap-6">
+      <!-- Store Branding -->
+      <div class="flex flex-col">
+        <h1 class="header-store-name font-bold text-xl text-slate-900 tracking-tight leading-tight">Kirana Insight</h1>
+        <span class="header-last-updated text-xs text-slate-600 font-semibold mt-1">Last updated: --</span>
+      </div>
+
+      <!-- 5 Navigation Items -->
+      <nav class="flex flex-col gap-2">
+        <!-- Insights -->
+        <button onclick="switchTab('insights')" type="button" class="sidebar-nav-btn w-full px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-3 transition-colors text-primary bg-teal-50" data-tab="insights">
+          <span class="material-symbols-outlined text-[20px]">monitoring</span>
+          <span>Insights</span>
+        </button>
+
+        <!-- Stock -->
+        <button onclick="switchTab('stock')" type="button" class="sidebar-nav-btn w-full px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-3 transition-colors text-slate-700 hover:bg-slate-100" data-tab="stock">
+          <span class="material-symbols-outlined text-[20px]">inventory_2</span>
+          <span>Stock</span>
+        </button>
+
+        <!-- Record Sale: Highlighted Teal Button -->
+        <button onclick="switchTab('new-order')" type="button" class="sidebar-nav-btn my-1 w-full px-3.5 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 bg-primary text-white shadow-sm hover:bg-primary-hover active:scale-[0.98] transition-all" data-tab="new-order">
+          <span class="material-symbols-outlined text-[22px]">add_shopping_cart</span>
+          <span>Record Sale</span>
+        </button>
+
+        <!-- Unmet -->
+        <button onclick="switchTab('unmet')" type="button" class="sidebar-nav-btn w-full px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-3 transition-colors text-slate-700 hover:bg-slate-100" data-tab="unmet">
+          <span class="material-symbols-outlined text-[20px]">assignment_late</span>
+          <span>Unmet Demand</span>
+        </button>
+
+        <!-- Groups -->
+        <button onclick="switchTab('groups')" type="button" class="sidebar-nav-btn w-full px-3.5 py-2.5 rounded-xl font-semibold text-sm flex items-center gap-3 transition-colors text-slate-700 hover:bg-slate-100" data-tab="groups">
+          <span class="material-symbols-outlined text-[20px]">category</span>
+          <span>Product Groups</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Desktop Offline Notification Indicator -->
+    <div id="desktop-offline-pill" class="hidden items-center gap-2 bg-red-50 text-red-700 px-3 py-2 rounded-xl text-xs font-semibold border border-red-200">
+      <span class="w-2 h-2 rounded-full bg-red-600 animate-pulse"></span> Offline Mode
+    </div>
+  </aside>
+
+
+  <!-- ===================================================================
+       MAIN VIEWPORT CONTAINER (Fluid, Responsive)
+       =================================================================== -->
+  <div class="flex-1 flex flex-col lg:pl-60 min-w-0 min-h-screen">
+
+    <!-- Mobile / Tablet Header (<1024px) -->
+    <header class="lg:hidden fixed top-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 py-2.5 flex items-center justify-between">
+      <div class="flex flex-col">
+        <h1 class="header-store-name font-bold text-[17px] text-slate-900 tracking-tight leading-tight">Kirana Insight</h1>
+        <span class="header-last-updated text-[11px] text-slate-600 font-semibold mt-0.5">Last updated: --</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <!-- Connection status indicator if API fails -->
+        <div id="offline-pill" class="hidden items-center gap-1 bg-red-50 text-red-700 px-2 py-0.5 rounded-full text-xs font-semibold border border-red-200">
+          <span class="w-1.5 h-1.5 rounded-full bg-red-600 animate-pulse"></span> Offline
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content Canvas (Max-width 760px on tablet, 1200px on desktop) -->
+    <main class="flex-1 w-full pt-16 lg:pt-6 pb-24 lg:pb-8 px-4 sm:px-6 lg:px-8 max-w-full sm:max-w-[760px] lg:max-w-[1200px] sm:mx-auto">
+
+      <!-- ===================================================================
+           TAB 1: INSIGHTS
+           =================================================================== -->
+      <section id="view-insights" class="flex flex-col gap-6 py-2">
+        
+        <!-- Top Row: 4 KPI Tiles (High Contrast & Clear Definitions) -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-4">
+          <!-- Sales -->
+          <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col justify-between">
+            <span class="text-xs text-slate-700 font-bold uppercase tracking-wider">Today's Sales</span>
+            <span id="stat-sales" class="font-bold text-[26px] text-slate-900 tabular-nums my-1">₹0</span>
+            <span class="text-xs text-slate-600 font-semibold">Counter revenue</span>
+          </div>
+          <!-- Orders -->
+          <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col justify-between">
+            <span class="text-xs text-slate-700 font-bold uppercase tracking-wider">Bills Completed</span>
+            <span id="stat-orders" class="font-bold text-[26px] text-slate-900 tabular-nums my-1">0</span>
+            <span class="text-xs text-slate-600 font-semibold">Counter receipts</span>
+          </div>
+          <!-- At Risk (Consistent Definition: stockout + low runway) -->
+          <div class="bg-red-50/80 rounded-xl p-4 border border-red-200 shadow-sm flex flex-col justify-between">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-red-900 font-bold uppercase tracking-wider">Stock Risk</span>
+              <span class="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-red-200/80 text-red-900">Action needed</span>
+            </div>
+            <span id="stat-risk" class="font-bold text-[28px] text-red-600 tabular-nums my-1">0</span>
+            <span id="stat-risk-breakdown" class="text-xs text-red-800 font-semibold">1 Out of stock · 2 Low stock</span>
+          </div>
+          <!-- Top Mover -->
+          <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col justify-between">
+            <span class="text-xs text-slate-700 font-bold uppercase tracking-wider">Top Mover</span>
+            <span id="stat-top-item" class="font-bold text-[18px] text-slate-900 truncate my-1">--</span>
+            <span class="text-xs text-primary font-bold">Highest sales units</span>
+          </div>
+        </div>
+
+        <!-- Below: Two Columns on Desktop (Left 2/3, Right 1/3) -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+          
+          <!-- Left Column (2/3): Stock Alerts (compact rows) -->
+          <div class="lg:col-span-2 flex flex-col gap-4">
+            <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col gap-3">
+              <div class="flex items-center justify-between flex-wrap gap-2">
+                <h2 class="font-bold text-[18px] text-slate-900 flex items-center gap-2">
+                  <span class="material-symbols-outlined text-red-600 text-[22px]">warning</span>
+                  <span>Items Needing Restock</span>
+                </h2>
+                <div class="flex items-center gap-2">
+                  <div id="feedback-stat-badge" class="hidden items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">
+                    <span class="material-symbols-outlined text-[15px] text-emerald-600">thumb_up</span>
+                    <span id="feedback-stat-text">100% alerts rated useful</span>
+                  </div>
+                  <span id="alerts-count-badge" class="text-xs font-bold px-3 py-1 rounded-full bg-red-100 text-red-700">0 items</span>
+                </div>
+              </div>
+
+              <!-- Compact Alert Rows -->
+              <div id="alerts-list" class="flex flex-col gap-2"></div>
+
+              <button id="btn-see-all-alerts" type="button" class="w-full min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-primary font-bold text-sm flex items-center justify-center gap-1 tap-active mt-1 transition-colors">
+                <span>See all alerts</span>
+                <span class="material-symbols-outlined text-[18px]">expand_more</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Right Column (1/3): Forecast (above fold), Reorder, Missed Sales -->
+          <div class="lg:col-span-1 flex flex-col gap-6">
+
+            <!-- 7-Day Forecast Card (TOP — model's main output) -->
+            <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col gap-4">
+              <div class="flex items-center justify-between">
+                <h2 class="font-bold text-[17px] text-slate-900 flex items-center gap-2">
+                  <span class="material-symbols-outlined text-blue-600 text-[22px]">trending_up</span>
+                  <span>7-Day Demand Forecast</span>
+                </h2>
+                <select id="forecast-product-select" class="max-w-[150px] bg-slate-100 text-xs font-bold text-slate-800 px-3 py-1.5 rounded-lg border border-slate-300 focus:outline-none focus:border-primary truncate">
+                  <!-- Dynamically populated -->
+                </select>
+              </div>
+
+              <!-- SVG Forecast Chart (min 180px, desktop 240px) -->
+              <div class="w-full bg-slate-50 rounded-xl p-3 border border-slate-200 flex flex-col items-center">
+                <svg id="forecast-svg" class="w-full min-h-[180px] lg:min-h-[220px] overflow-visible" viewBox="0 0 500 240">
+                  <!-- SVG line & band rendered dynamically -->
+                </svg>
+                <div class="w-full flex items-center justify-between mt-3 pt-2.5 border-t border-slate-200 text-xs">
+                  <span id="forecast-expected-label" class="font-bold text-slate-900">Expected: --</span>
+                  <span id="forecast-range-label" class="text-slate-700 font-bold">Estimated range: --</span>
+                </div>
+              </div>
+              <p class="text-[12px] text-slate-700 text-center font-semibold">Based on the last 28 days of sales</p>
+            </div>
+
+            <!-- Supplier Reorder List (renamed from "Suggested Reorder") -->
+            <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col gap-3">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h2 class="font-bold text-[17px] text-slate-900 flex items-center gap-2">
+                    <span class="material-symbols-outlined text-primary text-[22px]">local_shipping</span>
+                    <span>Supplier Reorder</span>
+                  </h2>
+                  <p class="text-xs text-slate-600 font-semibold mt-0.5">3 at-risk items + 1 safety buffer</p>
+                </div>
+                <span id="reorder-count-badge" class="text-xs text-slate-700 font-bold">--</span>
+              </div>
+
+              <div id="reorder-items-list" class="flex flex-col gap-2.5 max-h-[320px] overflow-y-auto pr-1">
+                <!-- Dynamically populated -->
+              </div>
+
+              <!-- Budget Box: total cost of reorder -->
+              <div id="reorder-budget-box" class="hidden bg-teal-50 border border-teal-200 rounded-xl px-4 py-3 flex items-center justify-between gap-2 shadow-sm">
+                <div>
+                  <span class="text-xs font-bold text-teal-800 uppercase tracking-wide block">Estimated Reorder Cost</span>
+                  <span id="reorder-total-cost" class="font-bold text-[24px] text-teal-900 tabular-nums">₹0</span>
+                  <span class="text-[11px] text-teal-700 font-semibold block">Supplier cash required for restock</span>
+                </div>
+                <div class="w-11 h-11 rounded-xl bg-teal-100 flex items-center justify-center text-teal-700 flex-shrink-0">
+                  <span class="material-symbols-outlined text-[26px]">account_balance_wallet</span>
+                </div>
+              </div>
+
+              <!-- Send Reorder & Export Buttons -->
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <button id="btn-whatsapp-order" type="button" class="min-h-[48px] rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs flex items-center justify-center gap-1.5 tap-active shadow-sm transition-colors">
+                  <span class="material-symbols-outlined text-[18px]">send</span>
+                  <span>Send Reorder</span>
+                </button>
+                <button id="btn-export-csv" type="button" class="min-h-[48px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 tap-active border border-slate-200 transition-colors">
+                  <span class="material-symbols-outlined text-[18px]">download</span>
+                  <span>Export CSV</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Missed Kirana Sales Card -->
+            <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col gap-2.5">
+              <div class="flex items-center justify-between">
+                <h2 class="font-bold text-[17px] text-slate-900 flex items-center gap-2">
+                  <span class="material-symbols-outlined text-primary text-[22px]">assignment_late</span>
+                  Missed Demand
+                </h2>
+                <button onclick="switchTab('unmet')" type="button" class="text-xs text-primary font-bold hover:underline">View all</button>
+              </div>
+              <p id="missed-sales-summary" class="text-sm text-slate-700">Log customer requests to capture unmet demand and estimate lost sales.</p>
+            </div>
+
+          </div>
+
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           TAB 2: STOCK
+           =================================================================== -->
+      <section id="view-stock" class="hidden flex flex-col gap-4 py-2">
+
+        <!-- Negative Stock Discrepancy Banner -->
+        <div id="stock-discrepancy-banner" class="hidden bg-amber-50 border border-amber-200 rounded-xl p-4 text-slate-900 flex items-start gap-3 shadow-sm">
+          <div class="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center flex-shrink-0 text-amber-700 shadow-sm">
+            <span class="material-symbols-outlined text-[22px]">crisis_alert</span>
+          </div>
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-sm text-amber-800">Check this item</span>
+              <span id="discrepancy-badge" class="text-xs bg-amber-200/80 text-amber-900 px-2.5 py-0.5 rounded-full font-bold">Count: -2</span>
+            </div>
+            <p id="discrepancy-desc" class="text-xs text-amber-700 mt-1 leading-snug font-medium">Stock is below zero. Count it and adjust.</p>
+            <div class="mt-2.5 flex justify-end">
+              <button id="btn-resolve-discrepancy" type="button" class="min-h-[44px] px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold tap-active flex items-center gap-1.5 shadow-sm transition-colors">
+                <span class="material-symbols-outlined text-[16px]">build</span>
+                Count & Adjust
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Filters Row (Search, Section, Status in one row on desktop) -->
+        <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <!-- Search input -->
+          <div class="relative flex-1">
+            <span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-[20px]">search</span>
+            <input id="stock-search-input" type="search" placeholder="Search items, SKU..." class="w-full h-11 pl-10 pr-4 bg-slate-50 hover:bg-white focus:bg-white text-slate-900 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary placeholder:text-slate-400 transition-colors" />
+          </div>
+
+          <!-- Section Select -->
+          <div class="sm:w-48 flex-shrink-0">
+            <select id="stock-section-select" class="w-full h-11 bg-slate-50 hover:bg-white focus:bg-white text-slate-900 text-xs font-bold px-3 rounded-xl border border-slate-300 focus:outline-none focus:border-primary transition-colors">
+              <option value="all">All Sections (3)</option>
+              <option value="counter">Counter & Front Rack</option>
+              <option value="aisle">Main Aisle (Grains)</option>
+              <option value="backroom">Backroom Storage</option>
+            </select>
+          </div>
+
+          <!-- Status Filter Chips -->
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0" role="tablist">
+            <button type="button" data-filter="all" class="stock-pill h-11 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 flex-shrink-0 bg-primary text-white tap-active transition-colors">
+              <span>All</span>
+              <span id="count-pill-all" class="bg-white/20 px-1.5 py-0.5 rounded-full text-[11px]">18</span>
+            </button>
+            <button type="button" data-filter="out" class="stock-pill h-11 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 flex-shrink-0 bg-slate-100 hover:bg-slate-200 text-red-600 tap-active transition-colors">
+              <span class="w-2 h-2 rounded-full bg-red-600"></span>
+              <span>Out</span>
+              <span id="count-pill-out" class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded-full text-[11px]">0</span>
+            </button>
+            <button type="button" data-filter="low" class="stock-pill h-11 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 flex-shrink-0 bg-slate-100 hover:bg-slate-200 text-amber-600 tap-active transition-colors">
+              <span class="w-2 h-2 rounded-full bg-amber-600"></span>
+              <span>Low</span>
+              <span id="count-pill-low" class="bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full text-[11px]">0</span>
+            </button>
+            <button type="button" data-filter="ok" class="stock-pill h-11 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 flex-shrink-0 bg-slate-100 hover:bg-slate-200 text-emerald-600 tap-active transition-colors">
+              <span class="w-2 h-2 rounded-full bg-emerald-600"></span>
+              <span>OK</span>
+              <span id="count-pill-ok" class="bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full text-[11px]">0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Summary Tiles (Out, Low, OK) -->
+        <div class="grid grid-cols-3 gap-3">
+          <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-red-100 text-red-700 flex items-center justify-center font-bold">
+              <span class="material-symbols-outlined text-[20px]">error</span>
+            </div>
+            <div>
+              <span class="text-xs text-slate-500 font-semibold block">Out of Stock</span>
+              <span id="summary-out-count" class="font-bold text-lg text-red-600 tabular-nums">0 items</span>
+            </div>
+          </div>
+          <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold">
+              <span class="material-symbols-outlined text-[20px]">warning</span>
+            </div>
+            <div>
+              <span class="text-xs text-slate-500 font-semibold block">Low Stock</span>
+              <span id="summary-low-count" class="font-bold text-lg text-amber-600 tabular-nums">0 items</span>
+            </div>
+          </div>
+          <div class="bg-white rounded-xl p-3.5 border border-slate-200 shadow-sm flex items-center gap-3">
+            <div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
+              <span class="material-symbols-outlined text-[20px]">check_circle</span>
+            </div>
+            <div>
+              <span class="text-xs text-slate-500 font-semibold block">Optimal Stock</span>
+              <span id="summary-ok-count" class="font-bold text-lg text-emerald-600 tabular-nums">0 items</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Phone Card List (<1024px) -->
+        <div id="stock-products-container" class="lg:hidden flex flex-col gap-4">
+          <!-- Mobile cards dynamically populated -->
+        </div>
+
+        <!-- Desktop Table (1024px+) -->
+        <div id="stock-products-table-container" class="hidden lg:block bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="bg-slate-100 text-slate-600 text-xs font-bold uppercase tracking-wider border-b border-slate-200">
+                <th class="py-3.5 px-4">Product</th>
+                <th class="py-3.5 px-4">Section</th>
+                <th class="py-3.5 px-4 text-center">Stock</th>
+                <th class="py-3.5 px-4 text-center">Runway</th>
+                <th class="py-3.5 px-4 text-center">Status</th>
+                <th class="py-3.5 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="stock-products-table-body" class="divide-y divide-slate-100 text-sm">
+              <!-- Dynamically populated table rows -->
+            </tbody>
+          </table>
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           TAB 3: NEW ORDER (POS)
+           =================================================================== -->
+      <section id="view-new-order" class="hidden flex flex-col gap-4 py-2">
+        
+        <!-- Two-Pane Layout on Desktop (Left = catalog & quickpicks, Right = sticky bill) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          
+          <!-- Left Pane (lg: 7-8 columns): Search & Quick-Picks Grid -->
+          <div class="lg:col-span-7 xl:col-span-8 flex flex-col gap-4">
+            
+            <!-- Search with Autocomplete -->
+            <div class="relative w-full">
+              <span class="material-symbols-outlined absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-[20px]">search</span>
+              <input id="pos-search-input" type="search" placeholder="Type product name to add..." autocomplete="off" class="w-full h-12 pl-10 pr-4 bg-white text-slate-900 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary placeholder:text-slate-400 shadow-sm" />
+              
+              <!-- Autocomplete Dropdown -->
+              <div id="pos-autocomplete-dropdown" class="hidden absolute left-0 right-0 top-14 bg-white border border-slate-200 rounded-xl shadow-2xl z-30 max-h-56 overflow-y-auto">
+                <!-- Autocomplete items -->
+              </div>
+            </div>
+
+            <!-- Quick-Pick Grid (Top 12 items, 3-4 cols on tablet, 4-6 on desktop) -->
+            <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col gap-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-bold text-slate-700 uppercase tracking-wider">Quick-Picks</span>
+                <button id="btn-repeat-last-order" type="button" class="text-xs font-bold text-primary hover:underline flex items-center gap-1">
+                  <span class="material-symbols-outlined text-[16px]">replay</span> Repeat last order
+                </button>
+              </div>
+              <div id="pos-quickpicks-grid" class="grid grid-cols-3 sm:grid-cols-4 xl:grid-cols-6 gap-2.5">
+                <!-- Dynamically populated -->
+              </div>
+            </div>
+
+            <!-- Recorded Sales History (Customer Name, Phone & Total Price) -->
+            <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col gap-3">
+              <div class="flex items-center justify-between pb-2.5 border-b border-slate-100 flex-wrap gap-2">
+                <div class="flex items-center gap-2">
+                  <div class="w-8 h-8 rounded-lg bg-teal-50 text-primary flex items-center justify-center font-bold">
+                    <span class="material-symbols-outlined text-[18px]">history</span>
+                  </div>
+                  <div>
+                    <h3 class="font-bold text-sm text-slate-900 leading-tight">Recorded Sale History</h3>
+                    <span class="text-[11px] text-slate-500 font-medium">Customer details &amp; total order value</span>
+                  </div>
+                  <span id="pos-history-count" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 ml-1">0 sales</span>
+                </div>
+                <button id="btn-log-unmet-from-pos" type="button" title="Log customer request for item not in stock" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors">
+                  <span class="material-symbols-outlined text-[15px] text-primary">add_comment</span>
+                  <span>Log Unmet Request</span>
+                </button>
+              </div>
+
+              <!-- List of recorded sales -->
+              <div id="pos-sales-history-list" class="flex flex-col gap-2.5 max-h-[380px] overflow-y-auto pr-1">
+                <div class="py-10 text-center flex flex-col items-center gap-2">
+                  <span class="material-symbols-outlined text-slate-300 text-[36px]">receipt_long</span>
+                  <p class="text-xs text-slate-400 font-medium">No recorded sales yet.<br>Record your first sale using the bill panel.</p>
+                </div>
+              </div>
+            </div>
+
+          </div>
+
+          <!-- Right Pane (lg: 4-5 columns): Sticky Bill Panel -->
+          <div class="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-6 flex flex-col">
+            <div class="bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col">
+              <div class="flex items-center justify-between pb-3 border-b border-slate-200">
+                <h2 class="font-bold text-[16px] text-slate-900 flex items-center gap-2">
+                  <span class="material-symbols-outlined text-primary text-[22px]">receipt_long</span>
+                  <span>Customer Bill / Sale</span>
+                </h2>
+                <button id="btn-clear-cart" type="button" class="text-xs text-red-600 font-bold hover:underline">Clear</button>
+              </div>
+
+              <!-- Customer Details Fields (Name & Phone) -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-3 pb-1">
+                <div class="relative">
+                  <input type="text" id="pos-customer-input" placeholder="Customer name" class="w-full h-10 pl-8 pr-2.5 rounded-lg border border-slate-300 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-primary text-slate-800 placeholder:text-slate-500 font-medium" />
+                  <span class="material-symbols-outlined text-slate-400 text-[16px] absolute left-2.5 top-2.5">person</span>
+                </div>
+                <div class="relative">
+                  <input type="tel" id="pos-customer-phone" placeholder="Phone number" class="w-full h-10 pl-8 pr-2.5 rounded-lg border border-slate-300 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-primary text-slate-800 placeholder:text-slate-500 font-medium" />
+                  <span class="material-symbols-outlined text-slate-400 text-[16px] absolute left-2.5 top-2.5">call</span>
+                </div>
+              </div>
+
+              <!-- Cart Item List (Height fits content) -->
+              <div id="pos-cart-items" class="flex flex-col gap-2 my-2 max-h-[360px] overflow-y-auto pr-0.5">
+                <div id="pos-empty-cart" class="py-4 text-center text-slate-600 text-sm font-semibold">
+                  Tap an item to add it
+                </div>
+              </div>
+
+              <!-- Running Total Bar -->
+              <div class="pt-3 border-t border-slate-200 flex items-center justify-between text-slate-900">
+                <span id="pos-items-count-label" class="text-xs text-slate-700 font-bold">0 items</span>
+                <div class="flex items-baseline gap-1.5">
+                  <span class="text-xs text-slate-700 font-bold uppercase">Total:</span>
+                  <span id="pos-total-amount" class="font-bold text-[24px] text-primary tabular-nums">₹0.00</span>
+                </div>
+              </div>
+
+              <!-- Desktop SAVE ORDER Button (Inside Panel) -->
+              <div class="hidden lg:block pt-4">
+                <button id="btn-save-order-desktop" type="button" disabled class="w-full h-14 rounded-xl bg-slate-300 text-slate-600 cursor-not-allowed font-bold text-[16px] tracking-wide flex items-center justify-center gap-2 shadow-md transition-all">
+                  <span class="material-symbols-outlined text-[24px]">check_circle</span>
+                  <span class="save-order-btn-text">RECORD SALE</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Last Completed Customer Sale Details (Shown after buying) -->
+            <div id="last-customer-order-card" class="hidden mt-4 bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col gap-3">
+              <div class="flex items-center justify-between pb-2.5 border-b border-slate-100">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="w-9 h-9 rounded-xl bg-teal-50 text-primary flex items-center justify-center font-bold flex-shrink-0">
+                    <span class="material-symbols-outlined text-[20px]">person_check</span>
+                  </div>
+                  <div class="min-w-0">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-primary block">Last Customer Sale</span>
+                    <h3 class="font-bold text-sm text-slate-900 truncate" id="receipt-customer-name">Walk-in Customer</h3>
+                  </div>
+                </div>
+                <div class="text-right flex-shrink-0">
+                  <span class="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>Paid
+                  </span>
+                  <span class="text-[10px] text-slate-400 block mt-0.5" id="receipt-order-meta">Bill #--</span>
+                </div>
+              </div>
+
+              <!-- Itemized List of What Customer Bought -->
+              <div class="flex flex-col gap-1.5">
+                <span class="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Items Purchased:</span>
+                <div id="receipt-items-list" class="flex flex-col gap-1.5 max-h-[160px] overflow-y-auto pr-1">
+                  <!-- Populated dynamically -->
+                </div>
+              </div>
+
+              <!-- Total Paid -->
+              <div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+                <span class="text-xs font-bold text-slate-600 uppercase tracking-wide">Total Paid:</span>
+                <span id="receipt-total-amount" class="text-xl font-bold text-primary tabular-nums">₹0.00</span>
+              </div>
+
+              <!-- Actions -->
+              <div class="grid grid-cols-2 gap-2 pt-1">
+                <button type="button" id="btn-repeat-last-order" onclick="repeatLastCustomerOrder()" class="min-h-[38px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 tap-active transition-colors">
+                  <span class="material-symbols-outlined text-[16px]">replay</span>
+                  <span>Repeat Items</span>
+                </button>
+                <button type="button" id="btn-share-receipt" onclick="shareLastCustomerReceipt()" class="min-h-[38px] rounded-lg bg-teal-50 hover:bg-teal-100 text-primary border border-teal-200 text-xs font-bold flex items-center justify-center gap-1.5 tap-active transition-colors">
+                  <span class="material-symbols-outlined text-[16px]">send</span>
+                  <span>WhatsApp Bill</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Mobile Sticky Save Order Footer (<1024px) -->
+        <div class="lg:hidden fixed bottom-20 left-0 right-0 px-4 max-w-[420px] sm:max-w-[760px] mx-auto z-30">
+          <button id="btn-save-order" type="button" disabled class="w-full h-14 rounded-xl bg-slate-300 text-slate-600 cursor-not-allowed font-bold text-[16px] tracking-wide flex items-center justify-center gap-2 shadow-lg transition-all">
+            <span class="material-symbols-outlined text-[24px]">check_circle</span>
+            <span class="save-order-btn-text">RECORD SALE</span>
+          </button>
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           TAB 4: UNMET DEMAND
+           =================================================================== -->
+      <section id="view-unmet" class="hidden flex flex-col gap-6 py-2">
+        
+        <!-- Two Panes on Desktop (Left = Log Form, Right = Tabs & Ranked List) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          
+          <!-- Left: Log Form (lg: 4-5 cols) -->
+          <div class="lg:col-span-5 xl:col-span-4 flex flex-col gap-4">
+            <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col gap-3">
+              <h2 class="font-bold text-[17px] text-slate-900 flex items-center gap-2">
+                <span class="material-symbols-outlined text-primary text-[22px]">post_add</span>
+                Log Customer Request
+              </h2>
+              <p class="text-xs text-slate-500">Capture what shoppers ask for that you don't have in stock.</p>
+              
+              <div class="flex flex-col gap-2.5 mt-1">
+                <div>
+                  <label class="text-xs font-bold text-slate-600 block mb-1">Item Description</label>
+                  <input id="unmet-input-text" type="text" placeholder="e.g. Oats 500g, Dettol..." class="w-full h-12 px-3.5 bg-slate-50 text-slate-900 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary placeholder:text-slate-400" />
+                </div>
+                <div>
+                  <label class="text-xs font-bold text-slate-600 block mb-1">Quantity Requested</label>
+                  <div class="flex items-center bg-slate-100 rounded-xl p-1 border border-slate-200">
+                    <button onclick="changeUnmetQty(-1)" type="button" class="w-10 h-10 font-bold text-slate-700 active:scale-95 flex items-center justify-center">-</button>
+                    <input id="unmet-input-qty" type="number" min="1" value="1" class="flex-1 text-center bg-transparent text-base font-bold text-slate-900 focus:outline-none" />
+                    <button onclick="changeUnmetQty(1)" type="button" class="w-10 h-10 font-bold text-slate-700 active:scale-95 flex items-center justify-center">+</button>
+                  </div>
+                </div>
+              </div>
+
+              <button id="btn-submit-unmet" type="button" class="min-h-[48px] rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-sm flex items-center justify-center gap-2 tap-active shadow-sm mt-2 transition-colors">
+                <span class="material-symbols-outlined text-[18px]">add</span>
+                Log Request
+              </button>
+            </div>
+          </div>
+
+          <!-- Right: Tabs & Ranked Groups (lg: 7-8 cols) -->
+          <div class="lg:col-span-7 xl:col-span-8 flex flex-col gap-4">
+            
+            <!-- Tabs -->
+            <div class="grid grid-cols-2 bg-slate-200/80 rounded-xl p-1 gap-1">
+              <button id="tab-unmet-not-in-catalog" onclick="switchUnmetSubTab('not_in_catalog')" type="button" class="h-11 rounded-lg text-xs font-bold bg-white text-primary shadow-sm transition-all">
+                Not in Catalog (<span id="unmet-not-in-catalog-count">0</span>)
+              </button>
+              <button id="tab-unmet-out-of-stock" onclick="switchUnmetSubTab('out_of_stock')" type="button" class="h-11 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900 transition-all">
+                Out of Stock (<span id="unmet-out-of-stock-count">0</span>)
+              </button>
+            </div>
+
+            <!-- List Container -->
+            <div id="unmet-list-container" class="flex flex-col gap-3">
+              <!-- Dynamically populated -->
+            </div>
+
+          </div>
+
+        </div>
+
+      </section>
+
+
+      <!-- ===================================================================
+           TAB 5: GROUPS
+           =================================================================== -->
+      <section id="view-groups" class="hidden flex flex-col gap-6 py-2">
+        
+        <!-- Top: Money Tied Up in Slow Stock Card -->
+        <div class="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Capital in Slow Movers</span>
+            <div class="flex items-baseline gap-2 mt-1">
+              <span id="groups-locked-capital" class="font-bold text-[28px] text-red-600 tabular-nums">₹0</span>
+              <span class="text-xs text-slate-400 font-semibold">tied up in slow stock</span>
+            </div>
+          </div>
+          <p class="text-xs text-slate-500 sm:max-w-xs font-medium">Items with low sales velocity over the last 90 days.</p>
+        </div>
+
+        <!-- Below: Two Panes on Desktop (Left = Product Lists, Right = Busy-Hours Heatmap) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          
+          <!-- Left: Product Group Lists (lg: 6 cols) -->
+          <div class="lg:col-span-6 flex flex-col gap-3">
+            
+            <!-- Tabs -->
+            <div class="grid grid-cols-3 bg-slate-200/80 rounded-xl p-1 gap-1">
+              <button id="subtab-fast" onclick="switchGroupsSubTab('fast')" type="button" class="h-10 rounded-lg text-xs font-bold bg-white text-primary shadow-sm transition-all">
+                Fast Sellers
+              </button>
+              <button id="subtab-slow" onclick="switchGroupsSubTab('slow')" type="button" class="h-10 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900 transition-all">
+                Slow Movers
+              </button>
+              <button id="subtab-profit" onclick="switchGroupsSubTab('profit')" type="button" class="h-10 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900 transition-all">
+                Most Profitable
+              </button>
+            </div>
+
+            <!-- List Container -->
+            <div id="groups-products-list" class="flex flex-col gap-2.5">
+              <!-- Dynamically populated -->
+            </div>
+
+          </div>
+
+          <!-- Right: Busy-Hours Heatmap (lg: 6 cols) -->
+          <div id="busy-hours-card" class="lg:col-span-6 bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+              <h2 class="font-bold text-[17px] text-slate-900 flex items-center gap-2">
+                <span class="material-symbols-outlined text-primary text-[22px]">schedule</span>
+                Counter Busy Hours
+              </h2>
+              <span class="text-xs text-slate-400 font-semibold">Orders / hour</span>
+            </div>
+
+            <!-- Heatmap Container -->
+            <div id="busy-hours-heatmap" class="flex flex-col gap-1.5 mt-2 overflow-x-auto">
+              <!-- Heatmap table dynamically rendered -->
+            </div>
+
+            <!-- Dynamic Tip line -->
+            <div id="busy-hours-tip" class="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200 font-medium flex items-center gap-2 mt-2">
+              <span class="material-symbols-outlined text-primary text-[18px]">lightbulb</span>
+              <span id="busy-hours-tip-text">Busiest hours computing...</span>
+            </div>
+          </div>
+
+        </div>
+
+      </section>
+
+    </main>
+
+
+    <!-- ===================================================================
+         MOBILE & TABLET BOTTOM NAVIGATION BAR (<1024px)
+         =================================================================== -->
+    <nav class="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe">
+      <div class="h-16 px-2 flex items-center justify-around max-w-md sm:max-w-xl mx-auto">
+        
+        <!-- Insights -->
+        <button onclick="switchTab('insights')" type="button" class="nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-primary font-bold" data-tab="insights">
+          <span class="material-symbols-outlined text-[22px]">monitoring</span>
+          <span class="text-[11px] tracking-tight">Insights</span>
+        </button>
+
+        <!-- Stock -->
+        <button onclick="switchTab('stock')" type="button" class="nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-slate-600 font-semibold" data-tab="stock">
+          <span class="material-symbols-outlined text-[22px]">inventory_2</span>
+          <span class="text-[11px] tracking-tight">Stock</span>
+        </button>
+
+        <!-- Large Center Elevated Button: Record Sale -->
+        <div class="flex items-center justify-center px-1 flex-shrink-0">
+          <button onclick="switchTab('new-order')" type="button" class="w-12 h-12 -mt-4 rounded-xl bg-primary text-white flex items-center justify-center shadow-lg active:scale-95 transition-transform" data-tab="new-order" aria-label="Record Sale">
+            <span class="material-symbols-outlined text-[26px]">add_shopping_cart</span>
+          </button>
+        </div>
+
+        <!-- Unmet -->
+        <button onclick="switchTab('unmet')" type="button" class="nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-slate-600 font-semibold" data-tab="unmet">
+          <span class="material-symbols-outlined text-[22px]">assignment_late</span>
+          <span class="text-[11px] tracking-tight">Unmet</span>
+        </button>
+
+        <!-- Groups -->
+        <button onclick="switchTab('groups')" type="button" class="nav-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-slate-600 font-semibold" data-tab="groups">
+          <span class="material-symbols-outlined text-[22px]">category</span>
+          <span class="text-[11px] tracking-tight">Groups</span>
+        </button>
+
+      </div>
+    </nav>
+
+  </div>
+
+
+  <!-- ===================================================================
+       MODALS & DIALOGS (Centered on desktop/tablet, bottom sheet on phone)
+       =================================================================== -->
+  
+  <!-- Stock Adjust Modal -->
+  <dialog id="modal-adjust" class="fixed inset-x-0 bottom-0 sm:inset-0 m-0 sm:m-auto w-full sm:max-w-[480px] p-0 bg-transparent rounded-t-2xl sm:rounded-2xl backdrop:bg-slate-900/40 z-50">
+    <div class="bg-white text-slate-900 p-5 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col gap-4 border border-slate-200">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 id="modal-adjust-title" class="font-bold text-[17px] text-slate-900">Adjust Stock</h3>
+          <span id="modal-adjust-current-label" class="text-xs text-slate-500 font-medium">Current stock: 0</span>
+        </div>
+        <button onclick="closeModal('modal-adjust')" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <!-- Stepper for delta / count -->
+      <div class="flex items-center justify-between bg-slate-100 p-2.5 rounded-xl">
+        <button onclick="changeAdjustDelta(-1)" type="button" class="w-11 h-11 rounded-lg bg-white font-bold text-lg active:scale-95 flex items-center justify-center shadow-sm">-</button>
+        <div class="flex flex-col items-center">
+          <span id="modal-adjust-delta" class="font-bold text-[22px] text-slate-900 tabular-nums">0</span>
+          <span class="text-[11px] text-slate-500 font-semibold uppercase">Quantity delta</span>
+        </div>
+        <button onclick="changeAdjustDelta(1)" type="button" class="w-11 h-11 rounded-lg bg-primary text-white font-bold text-lg active:scale-95 flex items-center justify-center shadow-sm">+</button>
+      </div>
+
+      <!-- Reason selection -->
+      <div class="flex flex-col gap-1.5">
+        <span class="text-xs font-bold text-slate-600">Reason for adjustment</span>
+        <div class="grid grid-cols-3 gap-2">
+          <button type="button" onclick="selectAdjustReason(this, 'Damage')" class="adjust-reason-btn h-11 px-1 rounded-xl bg-primary text-white text-xs font-bold">Damage</button>
+          <button type="button" onclick="selectAdjustReason(this, 'Expired')" class="adjust-reason-btn h-11 px-1 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold">Expired</button>
+          <button type="button" onclick="selectAdjustReason(this, 'Count correction')" class="adjust-reason-btn h-11 px-1 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold">Count correction</button>
+        </div>
+      </div>
+
+      <div class="flex gap-2.5 pt-2">
+        <button onclick="closeModal('modal-adjust')" type="button" class="flex-1 min-h-[48px] rounded-xl bg-slate-100 text-slate-800 font-bold text-sm">Cancel</button>
+        <button onclick="submitAdjustStock()" type="button" class="flex-1 min-h-[48px] rounded-xl bg-primary text-white font-bold text-sm shadow-sm hover:bg-primary-hover transition-colors">Save Adjust</button>
+      </div>
+    </div>
+  </dialog>
+
+
+  <!-- Add Stock (Purchase) Modal -->
+  <dialog id="modal-purchase" class="fixed inset-x-0 bottom-0 sm:inset-0 m-0 sm:m-auto w-full sm:max-w-[480px] p-0 bg-transparent rounded-t-2xl sm:rounded-2xl backdrop:bg-slate-900/40 z-50">
+    <div class="bg-white text-slate-900 p-5 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col gap-4 border border-slate-200">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 id="modal-purchase-title" class="font-bold text-[17px] text-slate-900">+ Add Stock</h3>
+          <span id="modal-purchase-current-label" class="text-xs text-slate-500 font-medium">Record delivery / purchase</span>
+        </div>
+        <button onclick="closeModal('modal-purchase')" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <div class="flex items-center justify-between bg-slate-100 p-2.5 rounded-xl">
+        <button onclick="changePurchaseQty(-5)" type="button" class="w-11 h-11 rounded-lg bg-white font-bold text-base active:scale-95 flex items-center justify-center shadow-sm">-5</button>
+        <input id="modal-purchase-qty" type="number" min="1" value="10" class="w-20 text-center font-bold text-[24px] bg-transparent focus:outline-none" />
+        <button onclick="changePurchaseQty(5)" type="button" class="w-11 h-11 rounded-lg bg-primary text-white font-bold text-base active:scale-95 flex items-center justify-center shadow-sm">+5</button>
+      </div>
+
+      <div class="flex gap-2.5 pt-2">
+        <button onclick="closeModal('modal-purchase')" type="button" class="flex-1 min-h-[48px] rounded-xl bg-slate-100 text-slate-800 font-bold text-sm">Cancel</button>
+        <button onclick="submitPurchaseStock()" type="button" class="flex-1 min-h-[48px] rounded-xl bg-primary text-white font-bold text-sm shadow-sm hover:bg-primary-hover transition-colors">Confirm Stock</button>
+      </div>
+    </div>
+  </dialog>
+
+
+  <!-- Add to Catalog Modal -->
+  <dialog id="modal-catalog" class="fixed inset-x-0 bottom-0 sm:inset-0 m-0 sm:m-auto w-full sm:max-w-[480px] p-0 bg-transparent rounded-t-2xl sm:rounded-2xl backdrop:bg-slate-900/40 z-50">
+    <div class="bg-white text-slate-900 p-5 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col gap-4 border border-slate-200">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-[17px] text-slate-900">Add to Catalog</h3>
+        <button onclick="closeModal('modal-catalog')" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <div class="flex flex-col gap-3">
+        <div>
+          <label class="text-xs font-bold text-slate-600 block mb-1">Product Name</label>
+          <input id="catalog-name" type="text" class="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs font-bold text-slate-600 block mb-1">Selling Price (₹)</label>
+            <input id="catalog-price" type="number" step="0.5" value="40" class="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600 block mb-1">Starting Stock</label>
+            <input id="catalog-stock" type="number" min="0" value="10" class="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+          </div>
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-600 block mb-1">Shelf Section</label>
+          <select id="catalog-section" class="w-full h-11 px-3 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary">
+            <option value="counter">Counter & Front Rack</option>
+            <option value="aisle">Main Aisle (Grains)</option>
+            <option value="backroom">Backroom Storage</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex gap-2.5 pt-2">
+        <button onclick="closeModal('modal-catalog')" type="button" class="flex-1 min-h-[48px] rounded-xl bg-slate-100 text-slate-800 font-bold text-sm">Cancel</button>
+        <button onclick="submitCatalogProduct()" type="button" class="flex-1 min-h-[48px] rounded-xl bg-primary text-white font-bold text-sm shadow-sm hover:bg-primary-hover transition-colors">Save Product</button>
+      </div>
+    </div>
+  </dialog>
+
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="fixed top-16 lg:top-4 right-0 left-0 sm:left-auto sm:right-6 sm:w-96 px-4 sm:px-0 z-50 pointer-events-none flex flex-col gap-2"></div>
+
+  <!-- Vanilla JS Application Script -->
+  <script src="/static/app.js?v=2.3"></script>
+</body>
+</html>

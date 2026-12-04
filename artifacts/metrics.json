@@ -1,0 +1,75 @@
+{
+  "lightgbm": true,
+  "objective": "poisson",
+  "n_stores": 30,
+  "reg_params": {
+    "num_leaves": 31,
+    "min_child_samples": 200,
+    "colsample_bytree": 1.0,
+    "subsample": 0.8,
+    "reg_lambda": 1,
+    "learning_rate": 0.05
+  },
+  "forecast": [
+    {
+      "split": "val",
+      "method": "Baseline: last 7-day avg x 7",
+      "MAE": 3.923,
+      "RMSE": 5.087,
+      "WAPE": 0.601
+    },
+    {
+      "split": "val",
+      "method": "Baseline: last 28-day avg x 7",
+      "MAE": 3.132,
+      "RMSE": 4.042,
+      "WAPE": 0.48
+    },
+    {
+      "split": "val",
+      "method": "LightGBM model",
+      "MAE": 2.809,
+      "RMSE": 3.6,
+      "WAPE": 0.431
+    },
+    {
+      "split": "test",
+      "method": "Baseline: last 7-day avg x 7",
+      "MAE": 3.994,
+      "RMSE": 5.176,
+      "WAPE": 0.604
+    },
+    {
+      "split": "test",
+      "method": "Baseline: last 28-day avg x 7",
+      "MAE": 3.164,
+      "RMSE": 4.079,
+      "WAPE": 0.479
+    },
+    {
+      "split": "test",
+      "method": "LightGBM model",
+      "MAE": 2.803,
+      "RMSE": 3.61,
+      "WAPE": 0.424
+    }
+  ],
+  "range_coverage_test": 0.792,
+  "stockout": [
+    {
+      "method": "Rule: days_of_cover < 2",
+      "AUC": 0.902,
+      "precision": 0.473,
+      "recall": 0.451,
+      "F1": 0.462
+    },
+    {
+      "method": "LightGBM (threshold 0.32)",
+      "AUC": 0.962,
+      "precision": 0.617,
+      "recall": 0.741,
+      "F1": 0.673
+    }
+  ],
+  "stockout_threshold": 0.32
+}

@@ -1,0 +1,15 @@
+# Python cache
+__pycache__/
+*.pyc
+
+# Environment files
+.env.example
+
+# Virtual environments
+venv/
+.venv/
+
+# Add more files or folders to ignore below:
+
+kirana_dataset.csv
+kirana_features.csv

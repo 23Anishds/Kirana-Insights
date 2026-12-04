@@ -1,0 +1,12 @@
+pandas
+numpy
+scikit-learn
+lightgbm
+streamlit
+matplotlib
+requests
+faster-whisper   # only for voice entry
+seaborn
+fastapi
+uvicorn
+psycopg2-binary

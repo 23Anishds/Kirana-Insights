@@ -1,0 +1,19 @@
+category,product_id,MAE_model,MAE_baseline,improvement_%
+Bakery,P106,2.319,3.345,30.7
+Beverages,P118,3.039,4.255,28.6
+Biscuits,P101,3.506,4.729,25.9
+Biscuits,P102,2.742,3.913,29.9
+Dairy,P107,2.76,3.835,28.0
+Dairy,P108,3.569,5.017,28.9
+Dairy,P109,2.707,3.848,29.6
+Instant Food,P103,3.96,5.529,28.4
+Personal Care,P116,2.262,3.318,31.8
+Personal Care,P117,2.948,4.109,28.3
+Snacks,P104,3.486,5.225,33.3
+Snacks,P105,2.735,3.905,30.0
+Staples,P110,2.217,3.202,30.8
+Staples,P111,2.656,3.825,30.6
+Staples,P112,2.351,3.429,31.4
+Staples,P113,2.813,3.936,28.5
+Staples,P114,2.327,3.279,29.0
+Staples,P115,2.06,3.189,35.4
