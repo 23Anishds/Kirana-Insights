@@ -3,6 +3,7 @@ Supports PostgreSQL (for high volume, multi-user, and scalable production)
 and SQLite (for zero-setup local edge/embedded deployments).
 """
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
@@ -41,6 +42,56 @@ INITIAL_PRODUCTS = [
     {"product_id": "P117", "name": "Clinic Plus Sachet", "category": "Personal Care", "shelf_section": "counter", "selling_price": 2.0, "cost_price": 1.5, "stock": 53, "lead_days": 2},
     {"product_id": "P118", "name": "Tata Tea 100g", "category": "Beverages", "shelf_section": "counter", "selling_price": 20.0, "cost_price": 16.0, "stock": 29, "lead_days": 2},
 ]
+
+
+# ---------------------------------------------------------------- Barcode helpers
+def ean13_check_digit(body12: str) -> str:
+    """Returns the EAN-13 check digit for a 12-digit body."""
+    total = sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body12))
+    return str((10 - total % 10) % 10)
+
+
+def make_test_ean13(sequence: int) -> str:
+    """Builds a valid, deterministic EAN-13 code using the India GS1 prefix (890)."""
+    body = "890" + f"{int(sequence) % 10**9:09d}"
+    return body + ean13_check_digit(body)
+
+
+def normalise_barcode(raw: Optional[str]) -> str:
+    """Normalises a scanned code: trims, removes spaces and maps UPC-A (12) to EAN-13 (13)."""
+    code = str(raw or "").strip().replace(" ", "")
+    if not code:
+        return ""
+    if code.isdigit():
+        if len(code) == 12:
+            return "0" + code
+        if len(code) in (8, 13):
+            return code
+    return code.upper()
+
+
+def barcode_lookup_candidates(raw: Optional[str]) -> List[str]:
+    """All plausible stored forms for a scanned code (handles UPC-A/EAN-13 variants)."""
+    text = str(raw or "").strip()
+    candidates = {text, normalise_barcode(text)}
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if digits:
+        candidates.add(digits)
+        if len(digits) == 12:
+            candidates.add("0" + digits)
+        if len(digits) == 13 and digits.startswith("0"):
+            candidates.add(digits[1:])
+    candidates.discard("")
+    return list(candidates)
+
+
+def default_barcode_for(product_id: str) -> str:
+    """Deterministic demo barcode derived from a product id such as P101."""
+    match = re.search(r"(\d+)$", str(product_id))
+    sequence = int(match.group(1)) if match else 0
+    if sequence <= 0:
+        sequence = sum(ord(c) for c in str(product_id)) + 1000
+    return make_test_ean13(sequence)
 
 
 class CompatibleRow:
@@ -211,7 +262,8 @@ def init_postgres(conn=None):
                 selling_price DOUBLE PRECISION NOT NULL,
                 cost_price DOUBLE PRECISION NOT NULL,
                 stock INTEGER NOT NULL DEFAULT 0,
-                lead_days INTEGER NOT NULL DEFAULT 2
+                lead_days INTEGER NOT NULL DEFAULT 2,
+                barcode VARCHAR(64)
             );
         """)
 
@@ -310,7 +362,8 @@ def init_sqlite(conn=None):
                 selling_price REAL NOT NULL,
                 cost_price REAL NOT NULL,
                 stock INTEGER NOT NULL DEFAULT 0,
-                lead_days INTEGER NOT NULL DEFAULT 2
+                lead_days INTEGER NOT NULL DEFAULT 2,
+                barcode TEXT
             )
         """)
 
@@ -401,12 +454,65 @@ def init_sqlite(conn=None):
         conn.close()
 
 
+def migrate_barcode_schema(conn=None):
+    """Adds products.barcode on existing databases and backfills demo barcodes.
+
+    Safe to call repeatedly: the column and partial unique index are created only
+    when missing, and only products with an empty barcode are filled in.
+    """
+    close_when_done = False
+    if conn is None:
+        conn = get_db()
+        close_when_done = True
+
+    try:
+        with conn:
+            cur = conn.cursor()
+            if DB_ENGINE == "postgresql":
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'products'"
+                )
+                columns = {row[0] for row in cur.fetchall()}
+            else:
+                cur.execute("PRAGMA table_info(products)")
+                # PRAGMA rows are (cid, name, type, notnull, default, pk)
+                columns = {row[1] for row in cur.fetchall()}
+            if "barcode" not in columns:
+                if DB_ENGINE == "postgresql":
+                    conn.execute("ALTER TABLE products ADD COLUMN barcode VARCHAR(64)")
+                else:
+                    conn.execute("ALTER TABLE products ADD COLUMN barcode TEXT")
+
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode "
+                "ON products(barcode) WHERE barcode IS NOT NULL"
+            )
+
+            cur.execute("SELECT barcode FROM products WHERE barcode IS NOT NULL AND barcode != ''")
+            used = {row[0] for row in cur.fetchall()}
+            cur.execute("SELECT product_id FROM products WHERE barcode IS NULL OR barcode = '' ORDER BY product_id")
+            pending = [row[0] for row in cur.fetchall()]
+
+            for index, product_id in enumerate(pending):
+                candidate = default_barcode_for(product_id)
+                bump = 0
+                while candidate in used:
+                    bump += 1
+                    candidate = make_test_ean13(900000000 + index + bump)
+                cur.execute("UPDATE products SET barcode = ? WHERE product_id = ?", (candidate, product_id))
+                used.add(candidate)
+    finally:
+        if close_when_done:
+            conn.close()
+
+
 def init_db():
     """Initializes database based on configured engine (PostgreSQL or SQLite)."""
     if DB_ENGINE == "postgresql":
         init_postgres()
     else:
         init_sqlite()
+    migrate_barcode_schema()
 
 
 def sync_product_stock(conn, product_id: str):
@@ -444,9 +550,9 @@ def get_all_products(section: Optional[str] = None, q: Optional[str] = None) -> 
         query += " AND shelf_section = ?"
         params.append(section)
     if q:
-        query += " AND (name LIKE ? OR category LIKE ? OR product_id LIKE ?)"
+        query += " AND (name LIKE ? OR category LIKE ? OR product_id LIKE ? OR barcode LIKE ?)"
         term = f"%{q.strip()}%"
-        params.extend([term, term, term])
+        params.extend([term, term, term, term])
     query += " ORDER BY name ASC"
     cur.execute(query, params)
     rows = [dict(r) for r in cur.fetchall()]
@@ -461,6 +567,81 @@ def get_product(product_id: str) -> Optional[Dict[str, Any]]:
     row = cur.fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def get_product_by_barcode(code: str) -> Optional[Dict[str, Any]]:
+    """Finds a product by scanned barcode, accepting UPC-A/EAN-13 variants."""
+    candidates = barcode_lookup_candidates(code)
+    if not candidates:
+        return None
+
+    conn = get_db()
+    cur = conn.cursor()
+    placeholders = ",".join("?" for _ in candidates)
+    cur.execute(f"SELECT * FROM products WHERE barcode IN ({placeholders}) LIMIT 1", candidates)
+    row = cur.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def receive_stock(items: List[Dict[str, Any]], note: str = "") -> Dict[str, Any]:
+    """Adds received units for many products in one transaction.
+
+    Every line writes a positive stock movement (reason RECEIVE) and then
+    re-syncs products.stock from the movement ledger. Raises ValueError for an
+    unknown product or a non-positive quantity, rolling the whole batch back.
+    """
+    lines: List[Dict[str, Any]] = []
+    for item in items:
+        pid = str(item.get("product_id", "")).strip()
+        try:
+            qty = int(item.get("qty", 0))
+        except (TypeError, ValueError):
+            raise ValueError(f"Invalid quantity for {pid or 'unknown product'}")
+        if not pid:
+            raise ValueError("Each received item needs a product_id")
+        if qty <= 0:
+            raise ValueError(f"Quantity for {pid} must be greater than zero")
+        lines.append({"product_id": pid, "qty": qty})
+
+    if not lines:
+        raise ValueError("No items to receive")
+
+    reason = "RECEIVE" if not note else f"RECEIVE: {note.strip()[:200]}"
+    conn = get_db()
+    try:
+        with conn:
+            cur = conn.cursor()
+            for line in lines:
+                cur.execute("SELECT name FROM products WHERE product_id = ?", (line["product_id"],))
+                product = cur.fetchone()
+                if not product:
+                    raise ValueError(f"Product {line['product_id']} not found")
+                line["name"] = product["name"]
+                cur.execute(
+                    "INSERT INTO stock_movements (product_id, delta, reason) VALUES (?, ?, ?)",
+                    (line["product_id"], line["qty"], reason),
+                )
+                line["new_stock"] = sync_product_stock(conn, line["product_id"])
+    finally:
+        conn.close()
+
+    total_units = sum(line["qty"] for line in lines)
+    return {
+        "success": True,
+        "items": [
+            {
+                "product_id": line["product_id"],
+                "name": line["name"],
+                "added": line["qty"],
+                "new_stock": line["new_stock"],
+            }
+            for line in lines
+        ],
+        "total_units": total_units,
+        "note": note or "",
+        "received_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
 
 
 def create_order(items: List[Dict[str, Any]], customer_name: str = "Walk-in Customer", customer_phone: str = "") -> Dict[str, Any]:
@@ -626,27 +807,52 @@ def get_unmet_requests():
     return rows
 
 
-def create_catalog_product(name: str, price: float, stock: int, category: str = "General", shelf_section: str = "counter"):
+def create_catalog_product(name: str, price: float, stock: int, category: str = "General",
+                           shelf_section: str = "counter", barcode: Optional[str] = None):
+    """Creates a product, generating a demo barcode when none is supplied.
+
+    Raises ValueError if the supplied barcode is already assigned.
+    """
     conn = get_db()
-    with conn:
-        cur = conn.cursor()
-        cur.execute("SELECT MAX(CAST(SUBSTR(product_id, 2) AS INTEGER)) FROM products WHERE product_id LIKE 'P%'")
-        max_num = cur.fetchone()[0] or 118
-        new_pid = f"P{max_num + 1}"
-        cost_price = round(price * 0.85, 2)
-        cur.execute("""
-            INSERT INTO products (product_id, name, category, shelf_section, selling_price, cost_price, stock, lead_days)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 2)
-        """, (new_pid, name.strip(), category, shelf_section, price, cost_price, stock))
+    try:
+        with conn:
+            cur = conn.cursor()
 
-        if stock > 0:
+            code = normalise_barcode(barcode)
+            if code:
+                cur.execute("SELECT name FROM products WHERE barcode = ? LIMIT 1", (code,))
+                existing = cur.fetchone()
+                if existing:
+                    raise ValueError(f"Barcode {code} already belongs to {existing['name']}")
+
+            cur.execute("SELECT MAX(CAST(SUBSTR(product_id, 2) AS INTEGER)) FROM products WHERE product_id LIKE 'P%'")
+            max_num = cur.fetchone()[0] or 118
+            new_pid = f"P{max_num + 1}"
+
+            if not code:
+                cur.execute("SELECT barcode FROM products WHERE barcode IS NOT NULL AND barcode != ''")
+                used = {row[0] for row in cur.fetchall()}
+                candidate = default_barcode_for(new_pid)
+                bump = 0
+                while candidate in used:
+                    bump += 1
+                    candidate = make_test_ean13(900000000 + max_num + bump)
+                code = candidate
+
+            cost_price = round(price * 0.85, 2)
             cur.execute("""
-                INSERT INTO stock_movements (product_id, delta, reason)
-                VALUES (?, ?, 'INITIAL')
-            """, (new_pid, stock))
-            sync_product_stock(conn, new_pid)
+                INSERT INTO products (product_id, name, category, shelf_section, selling_price, cost_price, stock, lead_days, barcode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?)
+            """, (new_pid, name.strip(), category, shelf_section, price, cost_price, stock, code))
 
-    conn.close()
+            if stock > 0:
+                cur.execute("""
+                    INSERT INTO stock_movements (product_id, delta, reason)
+                    VALUES (?, ?, 'INITIAL')
+                """, (new_pid, stock))
+                sync_product_stock(conn, new_pid)
+    finally:
+        conn.close()
     return new_pid
 
 

@@ -13,3 +13,12 @@ venv/
 
 kirana_dataset.csv
 kirana_features.csv
+
+# Local runtime data / secrets
+app.db
+app.db-journal
+.env
+certs/
+
+# Generated demo labels
+static/barcode_labels.html
