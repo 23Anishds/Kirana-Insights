@@ -6,12 +6,18 @@ import os
 import time
 import re
 import difflib
+import tempfile
 from fastapi.testclient import TestClient
 
 # Ensure root directory is in sys.path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from app import app
+# Never touch the developer's real app.db: this suite resets the database.
+os.environ["KIRANA_DB_PATH"] = os.path.join(
+    tempfile.gettempdir(), f"kirana_acceptance_{os.getpid()}.db"
+)
+
+from app import app  # noqa: E402
 from db import init_db, get_db, get_live_stock, get_product
 
 client = TestClient(app)
@@ -21,9 +27,10 @@ def test_acceptance():
     print("RUNNING KIRANA INSIGHT ACCEPTANCE TESTS")
     print("==================================================")
 
-    # Reset test database for clean repeatable runs
-    if os.path.exists("app.db"):
-        os.remove("app.db")
+    # Reset the isolated test database for clean repeatable runs
+    test_db = os.environ["KIRANA_DB_PATH"]
+    if os.path.exists(test_db):
+        os.remove(test_db)
     init_db()
 
     # TEST 9: Models load without retraining and app starts in under 10 seconds
@@ -144,8 +151,10 @@ def test_acceptance():
     print(f"[PASS] Test 7: Reorder list ({len(reorder)} items), WhatsApp format and CSV format match 100%")
 
     # TEST 8: Grep finds none of the removed items in HTML or JS
+    # Barcode entry is now an intentional feature (see /scan), so it is no
+    # longer part of the removed-artifacts list.
     removed_items = [
-        "barcode_scanner", "barcode", "khata", "credit", "LIVE SYNC",
+        "khata", "credit", "LIVE SYNC",
         "Real-time counts", "92% model confidence", "High Revenue Opportunity",
         "Mark as Ordered", "Top asked on mornings", "Intelligent Grouping"
     ]

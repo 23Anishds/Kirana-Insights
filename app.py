@@ -15,10 +15,12 @@ from db import (
     init_db,
     get_all_products,
     get_product,
+    get_product_by_barcode,
     create_order,
     undo_order,
     add_stock_purchase,
     adjust_stock,
+    receive_stock,
     add_unmet_request,
     create_catalog_product,
     record_feedback,
@@ -83,6 +85,17 @@ class CatalogCreateModel(BaseModel):
     stock: int = 0
     category: Optional[str] = "General"
     shelf_section: Optional[str] = "counter"
+    barcode: Optional[str] = None
+
+
+class ReceiveItemModel(BaseModel):
+    product_id: str
+    qty: int = Field(gt=0)
+
+
+class ReceiveStockModel(BaseModel):
+    items: List[ReceiveItemModel]
+    note: Optional[str] = ""
 
 
 class FeedbackModel(BaseModel):
@@ -245,6 +258,23 @@ def search_products(q: Optional[str] = Query(None)):
     return products
 
 
+@app.get("/api/barcode/{code}")
+def lookup_barcode(code: str):
+    """Looks up a product by scanned barcode (EAN-13, EAN-8 or UPC-A)."""
+    product = get_product_by_barcode(code)
+    if not product:
+        return JSONResponse(
+            status_code=404,
+            content={"found": False, "barcode": code, "detail": "Barcode not in catalog"},
+        )
+    return {
+        "found": True,
+        "barcode": product.get("barcode"),
+        "product": product,
+        "live_stock": max(0, int(product.get("stock", 0))),
+    }
+
+
 @app.get("/api/quickpicks")
 def quickpicks():
     """Top 12 products by units sold in the last 28 days."""
@@ -321,6 +351,7 @@ def get_stock(section: Optional[str] = Query("all"), status: Optional[str] = Que
             "name": p["name"],
             "category": p["category"],
             "shelf_section": p["shelf_section"],
+            "barcode": p.get("barcode"),
             "stock": live_stock,
             "selling_price": p["selling_price"],
             "lead_days": p["lead_days"],
@@ -356,6 +387,20 @@ def post_stock_purchase(data: PurchaseStockModel):
     return {"product_id": data.product_id, "new_stock": new_stock}
 
 
+@app.post("/api/stock/receive")
+def post_stock_receive(data: ReceiveStockModel):
+    """Commits a scanned receiving session: adds stock for every line atomically."""
+    try:
+        result = receive_stock(
+            [{"product_id": it.product_id, "qty": it.qty} for it in data.items],
+            note=data.note or "",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    invalidate_cache()
+    return result
+
+
 @app.post("/api/stock/adjust")
 def post_stock_adjust(data: AdjustStockModel):
     """Adjusts stock (damage, expired, count correction)."""
@@ -380,13 +425,17 @@ def get_unmet():
 @app.post("/api/catalog")
 def post_catalog(data: CatalogCreateModel):
     """Creates a new catalog product from an unmet request."""
-    new_pid = create_catalog_product(
-        name=data.name,
-        price=data.price,
-        stock=data.stock,
-        category=data.category or "General",
-        shelf_section=data.shelf_section or "counter"
-    )
+    try:
+        new_pid = create_catalog_product(
+            name=data.name,
+            price=data.price,
+            stock=data.stock,
+            category=data.category or "General",
+            shelf_section=data.shelf_section or "counter",
+            barcode=data.barcode,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     invalidate_cache()
     return {"success": True, "product_id": new_pid, "name": data.name}
 
@@ -444,6 +493,15 @@ if not os.path.exists(STATIC_DIR):
     os.makedirs(STATIC_DIR, exist_ok=True)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+@app.get("/scan")
+def serve_scan():
+    """Phone-friendly barcode receiving page."""
+    scan_file = os.path.join(STATIC_DIR, "scan.html")
+    if os.path.isfile(scan_file):
+        return FileResponse(scan_file)
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
 
 @app.get("/")
 def serve_index():

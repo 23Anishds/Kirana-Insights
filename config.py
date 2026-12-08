@@ -23,7 +23,8 @@ if os.path.exists(env_file):
 STORE_ID = os.environ.get("STORE_ID", "S001")
 STORE_NAME = os.environ.get("STORE_NAME", "Kirana Insight")
 
-DB_PATH = os.path.join(BASE_DIR, "app.db")
+# KIRANA_DB_PATH lets tests / alternate deployments point at a different SQLite file.
+DB_PATH = os.environ.get("KIRANA_DB_PATH") or os.path.join(BASE_DIR, "app.db")
 
 # Database Backend Configuration (PostgreSQL / SQLite)
 # Set DATABASE_URL to a valid PostgreSQL connection string, e.g.:
