@@ -71,7 +71,20 @@ are on the same Wi-Fi (guest networks often block device-to-device traffic).
 ### Camera needs HTTPS
 
 Browsers block `getUserMedia` on plain `http://` LAN addresses. The manual
-barcode entry always works. For the camera, use a locally-trusted certificate:
+barcode entry always works. For the camera, run the server in HTTPS mode:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/run_lan.ps1 -Https
+```
+
+That generates a self-signed certificate covering this PC's IP and starts
+Uvicorn on `https://<pc-ip>:8443`. On the phone, open
+`https://<pc-ip>:8443/scan`, tap **Advanced → Proceed** once (the warning is
+expected for a self-signed cert), then allow the camera. If the PC's IP
+changes, rerun the command to regenerate the certificate.
+
+**Warning-free option (mkcert):** install a locally-trusted certificate and the
+matching root CA on the phone.
 
 ```powershell
 winget install FiloSottile.mkcert
@@ -80,10 +93,13 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8443 `
   --ssl-keyfile certs/key.pem --ssl-certfile certs/cert.pem
 ```
 
-On the phone open `https://<pc-ip>:8443/scan`. You must also install mkcert's
-root CA on the phone (run `mkcert -CAROOT`, copy `rootCA.pem`, install it as a
-CA certificate). Alternative for a quick demo: `cloudflared tunnel --url
-http://localhost:8000` gives a temporary HTTPS URL.
+Run `mkcert -CAROOT`, copy `rootCA.pem` to the phone and install it as a CA
+certificate, then open `https://<pc-ip>:8443/scan` with no warning.
+
+Other options: on Android Chrome you can whitelist the HTTP origin via
+`chrome://flags/#unsafely-treat-insecure-origin-as-secure`; or run
+`cloudflared tunnel --url http://localhost:8000` for a temporary public HTTPS
+URL (requires internet and exposes the app).
 
 The scanner page uses the vendored `html5-qrcode` library, so it does not need
 internet access at scan time. It reads EAN-13, EAN-8, UPC-A/E and Code 128/39.

@@ -16,9 +16,16 @@ if (-not (Get-Command mkcert -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$ip = (Get-NetIPAddress -AddressFamily IPv4 |
+$route = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+    Sort-Object RouteMetric | Select-Object -First 1
+$ip = (Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $route.InterfaceIndex -ErrorAction SilentlyContinue |
     Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
     Select-Object -First 1).IPAddress
+if (-not $ip) {
+    $ip = (Get-NetIPAddress -AddressFamily IPv4 |
+        Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+        Select-Object -First 1).IPAddress
+}
 
 New-Item -ItemType Directory -Force -Path "certs" | Out-Null
 
