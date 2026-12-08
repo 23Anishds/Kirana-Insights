@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F766E" />
+  <title>Scan to Receive · Kirana Insight</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/scan.css" />
+</head>
+<body>
+  <header class="app-header">
+    <a class="icon-btn" href="/" aria-label="Back to dashboard">←</a>
+    <div class="app-title">
+      <h1>Receive Stock</h1>
+      <p>Scan a barcode to add units to inventory</p>
+    </div>
+    <span id="conn-pill" class="conn-pill online" role="status">Online</span>
+  </header>
+
+  <main class="page">
+    <section class="card scanner-card">
+      <div class="scanner-frame">
+        <div id="reader" class="reader"></div>
+        <div id="camera-placeholder" class="camera-placeholder">
+          <span class="barcode-illustration" aria-hidden="true"></span>
+          <p class="placeholder-title">Ready to scan</p>
+          <p class="placeholder-sub">Point the camera at a product barcode</p>
+          <button id="btn-start" class="btn btn-primary" type="button">Start camera</button>
+        </div>
+        <div class="scan-line" id="scan-line" hidden></div>
+      </div>
+
+      <div class="scanner-actions">
+        <button id="btn-stop" class="btn btn-ghost" type="button" hidden>Stop camera</button>
+        <button id="btn-torch" class="btn btn-ghost" type="button" hidden>Torch</button>
+      </div>
+
+      <p id="camera-hint" class="hint" hidden></p>
+
+      <details class="manual-entry">
+        <summary>Enter barcode manually</summary>
+        <div class="manual-row">
+          <input id="manual-code" type="text" inputmode="numeric" autocomplete="off"
+                 placeholder="e.g. 8900000001012" aria-label="Barcode number" />
+          <button id="btn-manual-lookup" class="btn btn-secondary" type="button">Look up</button>
+        </div>
+      </details>
+    </section>
+
+    <section id="scan-result" class="card result-card" hidden aria-live="polite">
+      <div class="result-top">
+        <div class="result-info">
+          <span class="eyebrow">Scanned product</span>
+          <h2 id="result-name">—</h2>
+          <p id="result-meta" class="muted">—</p>
+        </div>
+        <button id="btn-close-result" class="icon-btn small" type="button" aria-label="Dismiss">✕</button>
+      </div>
+
+      <div class="stock-line">
+        <span>Current stock</span>
+        <strong id="result-stock">0</strong>
+      </div>
+
+      <div class="qty-row">
+        <button class="qty-btn" id="btn-qty-minus" type="button" aria-label="Decrease quantity">−</button>
+        <input id="result-qty" type="number" min="1" value="1" inputmode="numeric" aria-label="Quantity received" />
+        <button class="qty-btn" id="btn-qty-plus" type="button" aria-label="Increase quantity">+</button>
+      </div>
+
+      <button id="btn-add-item" class="btn btn-primary btn-block" type="button">Add to receiving list</button>
+    </section>
+
+    <section id="unknown-card" class="card unknown-card" hidden aria-live="polite">
+      <div class="result-top">
+        <div class="result-info">
+          <span class="eyebrow warn">Not in catalog</span>
+          <h2>New product</h2>
+          <p class="muted">Barcode <code id="unknown-code">—</code> is not linked to any item.</p>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Product name *</span>
+        <input id="new-name" type="text" placeholder="e.g. Oats 500g" autocomplete="off" />
+      </label>
+      <div class="grid-2">
+        <label class="field">
+          <span>Selling price (₹) *</span>
+          <input id="new-price" type="number" min="0.5" step="0.5" value="40" inputmode="decimal" />
+        </label>
+        <label class="field">
+          <span>Received qty</span>
+          <input id="new-qty" type="number" min="1" step="1" value="1" inputmode="numeric" />
+        </label>
+      </div>
+      <div class="grid-2">
+        <label class="field">
+          <span>Category</span>
+          <select id="new-category">
+            <option>General</option>
+            <option>Biscuits</option>
+            <option>Snacks</option>
+            <option>Beverages</option>
+            <option>Dairy</option>
+            <option>Staples</option>
+            <option>Bakery</option>
+            <option>Instant Food</option>
+            <option>Personal Care</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Shelf section</span>
+          <select id="new-section">
+            <option value="counter">Counter</option>
+            <option value="aisle">Aisle</option>
+            <option value="backroom">Backroom</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="button-row">
+        <button id="btn-dismiss-unknown" class="btn btn-ghost" type="button">Cancel</button>
+        <button id="btn-create-product" class="btn btn-primary" type="button">Create &amp; add</button>
+      </div>
+    </section>
+
+    <section class="card list-card">
+      <div class="list-head">
+        <h2>Receiving list</h2>
+        <span id="list-badge" class="badge">0 items</span>
+      </div>
+      <div id="receive-list" class="receive-list">
+        <p class="empty">Scan a barcode to start a delivery.</p>
+      </div>
+      <div class="list-totals">
+        <span>Total units</span>
+        <strong id="total-units">0</strong>
+      </div>
+    </section>
+  </main>
+
+  <footer class="sticky-footer">
+    <button id="btn-done" class="btn btn-primary btn-block btn-done" type="button" disabled>
+      Done — Update Stock
+    </button>
+  </footer>
+
+  <div id="success-overlay" class="overlay" hidden>
+    <div class="overlay-card">
+      <div class="success-icon">✓</div>
+      <h2>Stock updated</h2>
+      <p id="success-summary" class="muted">—</p>
+      <div id="success-items" class="success-items"></div>
+      <button id="btn-scan-another" class="btn btn-primary btn-block" type="button">Scan another delivery</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/vendor/html5-qrcode.min.js"></script>
+  <script src="/static/scan.js"></script>
+</body>
+</html>

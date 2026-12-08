@@ -641,7 +641,8 @@ function renderStockProducts() {
   const query = (document.getElementById("stock-search-input")?.value || "").toLowerCase().trim();
   const filtered = state.stockProducts.filter(p => {
     if (!query) return true;
-    return p.name.toLowerCase().includes(query) || p.product_id.toLowerCase().includes(query) || p.category.toLowerCase().includes(query);
+    return p.name.toLowerCase().includes(query) || p.product_id.toLowerCase().includes(query) ||
+      p.category.toLowerCase().includes(query) || String(p.barcode || "").includes(query);
   });
 
   if (filtered.length === 0) {
