@@ -14,6 +14,7 @@ const state = {
   unmetSubTab: "not_in_catalog",
   groupsSubTab: "fast",
   groupsData: null,
+  demandData: null,
   alertsExpanded: false,
   allAlerts: [],
   adjustModal: {
@@ -47,12 +48,22 @@ function getCategoryIcon(cat) {
   return CATEGORY_ICONS[cat] || "inventory_2";
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[ch]));
+}
+
 // ---------------------------------------------------------------- Navigation
 function switchTab(tabName) {
   state.activeTab = tabName;
 
   // Toggle views
-  const views = ["insights", "stock", "new-order", "unmet", "groups"];
+  const views = ["insights", "stock", "new-order", "unmet", "demand", "groups"];
   views.forEach(v => {
     const el = document.getElementById(`view-${v}`);
     if (el) el.classList.toggle("hidden", v !== tabName);
@@ -94,8 +105,10 @@ function switchTab(tabName) {
     renderCart();
     loadLastCustomerOrder();
     loadSalesHistory();
+    focusPosBarcodeInputIfDesktop();
   }
   if (tabName === "unmet") loadUnmet();
+  if (tabName === "demand") loadDemandIntelligence();
   if (tabName === "groups") loadGroups();
 }
 
@@ -977,7 +990,7 @@ function addToCart(product) {
   renderCart();
 }
 
-// Bug 2: Disable SAVE ORDER (greyed out) while basket is empty. Replace empty bill with short empty state ("Tap an item to add it")
+// Bug 2: Disable SAVE ORDER (greyed out) while basket is empty. Replace empty bill with short empty state ("Tap an item or scan a barcode to add it")
 function renderCart() {
   const container = document.getElementById("pos-cart-items");
   const totalEl = document.getElementById("pos-total-amount");
@@ -1002,7 +1015,7 @@ function renderCart() {
     if (container) {
       container.innerHTML = `
         <div id="pos-empty-cart" class="py-4 text-center text-slate-400 text-sm font-medium">
-          Tap an item to add it
+          Tap an item or scan a barcode to add it
         </div>
       `;
     }
@@ -1070,6 +1083,7 @@ function removeFromCart(index) {
 
 document.getElementById("btn-clear-cart")?.addEventListener("click", () => {
   state.cart = [];
+  showPosScanStatus("");
   renderCart();
 });
 
@@ -1117,6 +1131,540 @@ function logUnmetDirect(text) {
   }
 }
 
+// ---------------------------------------------------------------- POS BARCODE SCANNING
+const POS_SCAN_DEFAULT_HINT = "Point the camera at a product barcode. Each scan adds one unit.";
+
+const posScan = {
+  scanner: null,
+  scanning: false,
+  starting: false,
+  pausedByUnknown: false,
+  audioCtx: null,
+  unknownCode: "",
+  openedForCamera: false,
+  creating: false,
+  lastCode: "",
+  lastCodeAt: 0
+};
+
+function ensurePosScanAudio() {
+  try {
+    if (!posScan.audioCtx && (window.AudioContext || window.webkitAudioContext)) {
+      posScan.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    if (posScan.audioCtx && posScan.audioCtx.state === "suspended") posScan.audioCtx.resume();
+  } catch (_) {
+    /* audio is optional */
+  }
+}
+
+function posScanBeep(success = true) {
+  try {
+    const ctx = posScan.audioCtx;
+    if (!ctx) return;
+    if (ctx.state === "suspended") ctx.resume();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = success ? 880 : 240;
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.17);
+  } catch (_) {
+    /* audio is optional */
+  }
+}
+
+function posScanVibrate(ms = 25) {
+  if (navigator.vibrate) {
+    try { navigator.vibrate(ms); } catch (_) { /* ignore */ }
+  }
+}
+
+function posScanFormats() {
+  const F = window.Html5QrcodeSupportedFormats;
+  if (!F) return undefined;
+  return [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF].filter(v => typeof v !== "undefined");
+}
+
+function showPosScanStatus(message, isError = false) {
+  const el = document.getElementById("pos-scan-feedback");
+  if (!el) return;
+  if (!message) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = message;
+  el.className = `mt-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${
+    isError ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+  }`;
+}
+
+function showPosScanModalStatus(message, isError = false) {
+  const el = document.getElementById("pos-scan-last");
+  if (!el) return;
+  if (!message) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = message;
+  el.className = `rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+    isError ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-emerald-800"
+  }`;
+}
+
+function setPosScanCameraHint(message) {
+  const el = document.getElementById("pos-scan-camera-hint");
+  if (el) el.textContent = message;
+}
+
+function focusPosBarcodeInputIfDesktop() {
+  try {
+    if (window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+      document.getElementById("pos-barcode-input")?.focus({ preventScroll: true });
+    }
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+async function posJsonRequest(url, options = {}) {
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+    });
+  } catch (_) {
+    throw new Error("Could not reach the server. Check the connection and try again.");
+  }
+  let body = null;
+  try { body = await res.json(); } catch (_) { body = null; }
+  if (!res.ok) {
+    const message = (body && (body.detail || body.message)) || `Request failed (${res.status})`;
+    const error = new Error(message);
+    error.status = res.status;
+    error.body = body;
+    throw error;
+  }
+  return body;
+}
+
+async function lookupPosBarcode(rawCode) {
+  const code = String(rawCode || "").trim();
+  try {
+    const data = await posJsonRequest(`/api/barcode/${encodeURIComponent(code)}`);
+    if (data && data.found && data.product) {
+      return {
+        found: true,
+        code,
+        product: data.product,
+        live_stock: Math.max(0, Number(data.live_stock ?? data.product.stock ?? 0))
+      };
+    }
+    return { found: false, code };
+  } catch (err) {
+    if (err.status === 404) return { found: false, code };
+    throw err;
+  }
+}
+
+function updatePosScanCameraUi() {
+  const startBtn = document.getElementById("btn-pos-scan-start");
+  if (startBtn) {
+    startBtn.hidden = !window.isSecureContext || typeof Html5Qrcode === "undefined";
+  }
+}
+
+function pausePosCamera() {
+  if (!posScan.scanner || !posScan.scanning) return;
+  try {
+    posScan.scanner.pause(true);
+    posScan.pausedByUnknown = true;
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+function resumePosCamera() {
+  if (!posScan.scanner || !posScan.scanning || !posScan.pausedByUnknown) return;
+  try {
+    posScan.scanner.resume();
+  } catch (_) {
+    /* ignore */
+  }
+  posScan.pausedByUnknown = false;
+}
+
+async function startPosCamera() {
+  if (posScan.scanning || posScan.starting) return;
+  if (typeof Html5Qrcode === "undefined") {
+    setPosScanCameraHint("Camera scanner failed to load. Use a USB scanner or type the barcode below.");
+    return;
+  }
+  if (!window.isSecureContext) {
+    setPosScanCameraHint("Camera access needs HTTPS on LAN (or open localhost). You can still use a USB scanner or type the barcode below.");
+    return;
+  }
+
+  posScan.starting = true;
+  setPosScanCameraHint(POS_SCAN_DEFAULT_HINT);
+  try {
+    ensurePosScanAudio();
+    if (posScan.audioCtx && posScan.audioCtx.state === "suspended") {
+      await posScan.audioCtx.resume();
+    }
+    if (!posScan.scanner) {
+      posScan.scanner = new Html5Qrcode("pos-scan-reader", {
+        formatsToSupport: posScanFormats(),
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+        verbose: false
+      });
+    }
+    const qrbox = (vw, vh) => ({
+      width: Math.floor(Math.min(vw * 0.85, 300)),
+      height: Math.floor(Math.min(vh * 0.45, 160))
+    });
+    await posScan.scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox, aspectRatio: 1.333 },
+      onPosScanDecoded,
+      () => {}
+    );
+    posScan.scanning = true;
+    posScan.pausedByUnknown = false;
+    document.getElementById("pos-scan-placeholder")?.classList.add("hidden");
+    const stopBtn = document.getElementById("btn-pos-scan-stop");
+    if (stopBtn) stopBtn.hidden = false;
+    updatePosScanTorchVisibility();
+  } catch (err) {
+    console.error("POS camera start failed", err);
+    const msg = String((err && err.message) || err);
+    let hint = "Could not start the camera. You can still use a USB scanner or type the barcode below.";
+    if (/permission|denied|notallowed/i.test(msg)) {
+      hint = "Camera permission was denied. Allow camera access for this site and try again.";
+    } else if (/notfound|devicesnotfound|no camera|requested device/i.test(msg)) {
+      hint = "No camera was found on this device. Use a USB scanner or type the barcode below.";
+    }
+    setPosScanCameraHint(hint);
+    document.getElementById("pos-scan-placeholder")?.classList.remove("hidden");
+    const stopBtn = document.getElementById("btn-pos-scan-stop");
+    if (stopBtn) stopBtn.hidden = true;
+    const torchBtn = document.getElementById("btn-pos-scan-torch");
+    if (torchBtn) torchBtn.hidden = true;
+  } finally {
+    posScan.starting = false;
+  }
+}
+
+async function stopPosCamera() {
+  if (!posScan.scanner || !posScan.scanning) return;
+  try {
+    await posScan.scanner.stop();
+  } catch (_) {
+    /* ignore */
+  }
+  posScan.scanning = false;
+  posScan.pausedByUnknown = false;
+  document.getElementById("pos-scan-placeholder")?.classList.remove("hidden");
+  const stopBtn = document.getElementById("btn-pos-scan-stop");
+  if (stopBtn) stopBtn.hidden = true;
+  const torchBtn = document.getElementById("btn-pos-scan-torch");
+  if (torchBtn) torchBtn.hidden = true;
+}
+
+function updatePosScanTorchVisibility() {
+  const btn = document.getElementById("btn-pos-scan-torch");
+  if (!btn) return;
+  let caps = null;
+  try {
+    caps = posScan.scanner && posScan.scanner.getRunningTrackCapabilities
+      ? posScan.scanner.getRunningTrackCapabilities()
+      : null;
+  } catch (_) {
+    caps = null;
+  }
+  btn.hidden = !posScan.scanning || !caps || !("torch" in caps);
+}
+
+async function togglePosScanTorch() {
+  if (!posScan.scanner || !posScan.scanning) return;
+  const current = posScan.scanner.getRunningTrackSettings
+    ? posScan.scanner.getRunningTrackSettings()
+    : {};
+  try {
+    await posScan.scanner.applyVideoConstraints({ advanced: [{ torch: !current.torch }] });
+  } catch (_) {
+    showPosScanModalStatus("Torch is not available on this camera.", true);
+  }
+}
+
+function onPosScanDecoded(text) {
+  const code = String(text || "").trim();
+  if (!code || posScan.pausedByUnknown) return;
+  const now = Date.now();
+  if (code === posScan.lastCode && now - posScan.lastCodeAt < 1400) return;
+  posScan.lastCode = code;
+  posScan.lastCodeAt = now;
+  posScanVibrate(25);
+  handlePosBarcode(code, { source: "camera" });
+}
+
+function updatePosScanSuccessStatus(product, qty, target) {
+  const stock = Number(product.stock ?? 0);
+  const low = qty > stock;
+  const message = `Added ${product.name} ×${qty} · ₹${Number(product.selling_price || 0).toFixed(2)} each${low ? ` · Low stock (${stock})` : ""}`;
+  if (target === "modal") showPosScanModalStatus(message, false);
+  else showPosScanStatus(message, false);
+}
+
+async function handlePosBarcode(rawCode, options = {}) {
+  const code = String(rawCode || "").trim();
+  if (!code) return { found: false };
+  const inModal = options.source === "camera" || options.source === "modal";
+
+  try {
+    const data = await lookupPosBarcode(code);
+    if (data && data.found) {
+      const product = {
+        ...data.product,
+        stock: Math.max(0, Number(data.live_stock ?? data.product.stock ?? 0))
+      };
+      addToCart(product);
+      const cartItem = state.cart.find(it => it.product_id === product.product_id);
+      const qty = cartItem ? cartItem.qty : 1;
+      posScanBeep(true);
+      posScanVibrate(25);
+      updatePosScanSuccessStatus(product, qty, inModal ? "modal" : "panel");
+      return { found: true, product, qty };
+    }
+
+    openPosUnknownProduct(code, { fromCamera: inModal });
+    return { found: false };
+  } catch (err) {
+    const msg = (err && err.message) || "Could not look up barcode";
+    if (inModal) showPosScanModalStatus(msg, true);
+    else showPosScanStatus(msg, true);
+    showToast(msg, true);
+    return { error: true };
+  }
+}
+
+function openPosScanner() {
+  const dialog = document.getElementById("modal-pos-scan");
+  if (!dialog) return;
+  posScan.openedForCamera = true;
+  posScan.lastCode = "";
+  const manualInput = document.getElementById("pos-scan-manual-input");
+  if (manualInput) manualInput.value = "";
+  document.getElementById("pos-unknown-form")?.classList.add("hidden");
+  document.getElementById("pos-scan-camera-panel")?.classList.remove("hidden");
+  showPosScanModalStatus("");
+  setPosScanCameraHint(POS_SCAN_DEFAULT_HINT);
+  document.getElementById("pos-scan-placeholder")?.classList.remove("hidden");
+  const stopBtn = document.getElementById("btn-pos-scan-stop");
+  if (stopBtn) stopBtn.hidden = true;
+  const torchBtn = document.getElementById("btn-pos-scan-torch");
+  if (torchBtn) torchBtn.hidden = true;
+  updatePosScanCameraUi();
+  if (!dialog.open) openModal("modal-pos-scan");
+  if (!window.isSecureContext) {
+    setPosScanCameraHint("Camera access needs HTTPS on LAN (or open localhost). You can still use a USB scanner or type the barcode below.");
+  } else if (typeof Html5Qrcode === "undefined") {
+    setPosScanCameraHint("Camera scanner failed to load. Use a USB scanner or type the barcode below.");
+  } else {
+    startPosCamera();
+  }
+}
+
+function openPosUnknownProduct(code, options = {}) {
+  const dialog = document.getElementById("modal-pos-scan");
+  if (!dialog) return;
+  const fromCamera = !!options.fromCamera;
+  posScan.unknownCode = code;
+  posScan.openedForCamera = fromCamera;
+  pausePosCamera();
+  document.getElementById("pos-unknown-code").textContent = code;
+  document.getElementById("pos-new-name").value = "";
+  document.getElementById("pos-new-price").value = "40";
+  document.getElementById("pos-new-stock").value = "1";
+  document.getElementById("pos-new-category").value = "General";
+  document.getElementById("pos-new-section").value = "counter";
+  showPosScanModalStatus("");
+  document.getElementById("pos-scan-camera-panel")?.classList.add("hidden");
+  document.getElementById("pos-unknown-form")?.classList.remove("hidden");
+  if (!dialog.open) openModal("modal-pos-scan");
+  setTimeout(() => document.getElementById("pos-new-name")?.focus(), 50);
+}
+
+function cancelPosUnknownProduct() {
+  document.getElementById("pos-unknown-form")?.classList.add("hidden");
+  document.getElementById("pos-scan-camera-panel")?.classList.remove("hidden");
+  posScan.unknownCode = "";
+  showPosScanModalStatus("");
+  if (posScan.openedForCamera) {
+    resumePosCamera();
+  } else {
+    closeModal("modal-pos-scan");
+    document.getElementById("pos-barcode-input")?.focus();
+  }
+}
+
+async function createPosUnknownProduct() {
+  if (posScan.creating) return;
+  const code = posScan.unknownCode;
+  if (!code) return;
+  const nameInput = document.getElementById("pos-new-name");
+  const priceInput = document.getElementById("pos-new-price");
+  const stockInput = document.getElementById("pos-new-stock");
+  const name = nameInput ? nameInput.value.trim() : "";
+  const price = parseFloat(priceInput ? priceInput.value : "0");
+  let stock = parseInt(stockInput ? stockInput.value : "0", 10);
+  const category = document.getElementById("pos-new-category")?.value || "General";
+  const shelfSection = document.getElementById("pos-new-section")?.value || "counter";
+
+  if (!name) {
+    showPosScanModalStatus("Enter a product name to register this barcode.", true);
+    nameInput?.focus();
+    return;
+  }
+  if (!Number.isFinite(price) || price <= 0) {
+    showPosScanModalStatus("Enter a valid selling price (greater than 0).", true);
+    priceInput?.focus();
+    return;
+  }
+  if (!Number.isFinite(stock) || stock < 0) stock = 0;
+
+  const btn = document.getElementById("btn-pos-unknown-create");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Registering…";
+  }
+  posScan.creating = true;
+  try {
+    const created = await posJsonRequest("/api/catalog", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        price,
+        stock,
+        category,
+        shelf_section: shelfSection,
+        barcode: code
+      })
+    });
+
+    let product = null;
+    try {
+      const lookup = await lookupPosBarcode(code);
+      if (lookup && lookup.found) {
+        product = { ...lookup.product, stock: Math.max(0, Number(lookup.live_stock ?? lookup.product.stock ?? 0)) };
+      }
+    } catch (_) {
+      /* fall back to the create response below */
+    }
+    if (!product) {
+      product = {
+        product_id: created.product_id,
+        name,
+        selling_price: price,
+        stock,
+        barcode: code
+      };
+    }
+
+    addToCart(product);
+    const cartItem = state.cart.find(it => it.product_id === product.product_id);
+    const qty = cartItem ? cartItem.qty : 1;
+    posScanBeep(true);
+    posScanVibrate(30);
+    posScan.unknownCode = "";
+
+    document.getElementById("pos-unknown-form")?.classList.add("hidden");
+    document.getElementById("pos-scan-camera-panel")?.classList.remove("hidden");
+
+    if (posScan.openedForCamera) {
+      updatePosScanSuccessStatus(product, qty, "modal");
+      resumePosCamera();
+    } else {
+      closeModal("modal-pos-scan");
+      showPosScanStatus(`Registered & added: ${product.name} ×${qty} · ₹${Number(product.selling_price || 0).toFixed(2)} each`, false);
+      showToast(`${name} registered and added to bill`);
+      document.getElementById("pos-barcode-input")?.focus();
+    }
+    loadQuickpicks();
+  } catch (err) {
+    showPosScanModalStatus((err && err.message) || "Could not register product", true);
+  } finally {
+    posScan.creating = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Register & add";
+    }
+  }
+}
+
+document.getElementById("btn-pos-scan-camera")?.addEventListener("click", openPosScanner);
+document.getElementById("btn-pos-scan-close")?.addEventListener("click", () => closeModal("modal-pos-scan"));
+document.getElementById("btn-pos-scan-start")?.addEventListener("click", startPosCamera);
+document.getElementById("btn-pos-scan-stop")?.addEventListener("click", stopPosCamera);
+document.getElementById("btn-pos-scan-torch")?.addEventListener("click", togglePosScanTorch);
+document.getElementById("btn-pos-scan-manual")?.addEventListener("click", () => {
+  const input = document.getElementById("pos-scan-manual-input");
+  const code = input ? input.value.trim() : "";
+  if (!code) {
+    showPosScanModalStatus("Enter a barcode number.", true);
+    input?.focus();
+    return;
+  }
+  input.value = "";
+  handlePosBarcode(code, { source: "modal" });
+});
+document.getElementById("pos-scan-manual-input")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    document.getElementById("btn-pos-scan-manual")?.click();
+  }
+});
+document.getElementById("btn-pos-unknown-cancel")?.addEventListener("click", cancelPosUnknownProduct);
+document.getElementById("btn-pos-unknown-create")?.addEventListener("click", createPosUnknownProduct);
+document.getElementById("pos-new-name")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    createPosUnknownProduct();
+  }
+});
+document.getElementById("pos-barcode-input")?.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter") return;
+  e.preventDefault();
+  const input = e.currentTarget;
+  const code = input.value.trim();
+  if (!code) return;
+  input.value = "";
+  ensurePosScanAudio();
+  handlePosBarcode(code, { source: "panel" }).then((result) => {
+    if (!result || result.found || result.error) input.focus();
+  });
+});
+document.getElementById("modal-pos-scan")?.addEventListener("close", () => {
+  stopPosCamera();
+  document.getElementById("pos-unknown-form")?.classList.add("hidden");
+  document.getElementById("pos-scan-camera-panel")?.classList.remove("hidden");
+  showPosScanModalStatus("");
+  posScan.unknownCode = "";
+  posScan.openedForCamera = false;
+  posScan.creating = false;
+});
+window.addEventListener("pagehide", () => {
+  if (posScan.scanner && posScan.scanning) {
+    posScan.scanner.stop().catch(() => {});
+  }
+});
+
 // SAVE ORDER handler for both mobile & desktop
 async function handleSaveOrder() {
   if (state.cart.length === 0) {
@@ -1154,6 +1702,8 @@ async function handleSaveOrder() {
     const orderId = res.order_id;
     state.cart = [];
     renderCart();
+    showPosScanStatus("");
+    focusPosBarcodeInputIfDesktop();
 
     if (customerInput) customerInput.value = "";
     if (phoneInput)    phoneInput.value   = "";
@@ -1503,20 +2053,22 @@ document.getElementById("btn-submit-unmet")?.addEventListener("click", async () 
 
 function switchUnmetSubTab(subTab) {
   state.unmetSubTab = subTab;
-  const tabNot = document.getElementById("tab-unmet-not-in-catalog");
-  const tabOut = document.getElementById("tab-unmet-out-of-stock");
+  const tabs = {
+    not_in_catalog: document.getElementById("tab-unmet-not-in-catalog"),
+    out_of_stock: document.getElementById("tab-unmet-out-of-stock"),
+    in_stock: document.getElementById("tab-unmet-in-stock")
+  };
 
-  if (subTab === "not_in_catalog") {
-    tabNot?.classList.add("bg-white", "text-primary", "shadow-sm");
-    tabNot?.classList.remove("text-slate-600");
-    tabOut?.classList.remove("bg-white", "text-primary", "shadow-sm");
-    tabOut?.classList.add("text-slate-600");
-  } else {
-    tabOut?.classList.add("bg-white", "text-primary", "shadow-sm");
-    tabOut?.classList.remove("text-slate-600");
-    tabNot?.classList.remove("bg-white", "text-primary", "shadow-sm");
-    tabNot?.classList.add("text-slate-600");
-  }
+  Object.entries(tabs).forEach(([key, btn]) => {
+    if (!btn) return;
+    if (key === subTab) {
+      btn.classList.add("bg-white", "text-primary", "shadow-sm");
+      btn.classList.remove("text-slate-600");
+    } else {
+      btn.classList.remove("bg-white", "text-primary", "shadow-sm");
+      btn.classList.add("text-slate-600");
+    }
+  });
 
   loadUnmet();
 }
@@ -1526,17 +2078,22 @@ async function loadUnmet() {
     const data = await apiFetch("/api/unmet");
     document.getElementById("unmet-not-in-catalog-count").textContent = data.not_in_catalog.length;
     document.getElementById("unmet-out-of-stock-count").textContent = data.out_of_stock.length;
+    const inStockCount = document.getElementById("unmet-in-stock-count");
+    if (inStockCount) inStockCount.textContent = (data.in_stock || []).length;
 
     // Update summary card on insights if exists
     const missedSummary = document.getElementById("missed-sales-summary");
     if (missedSummary) {
       const topUnmet = data.not_in_catalog[0] || data.out_of_stock[0];
       if (topUnmet) {
-        missedSummary.innerHTML = `<strong>${topUnmet.name}</strong> asked ${topUnmet.count} times. Est. lost sales: <strong class="text-red-600">₹${topUnmet.estimated_lost_sales}</strong>`;
+        missedSummary.innerHTML = `<strong>${escapeHtml(topUnmet.name)}</strong> asked ${topUnmet.request_count || topUnmet.count} times. Est. lost sales: <strong class="text-red-600">₹${topUnmet.estimated_lost_sales}</strong>`;
       }
     }
 
-    renderUnmetList(state.unmetSubTab === "not_in_catalog" ? data.not_in_catalog : data.out_of_stock);
+    const items = state.unmetSubTab === "not_in_catalog"
+      ? data.not_in_catalog
+      : (state.unmetSubTab === "out_of_stock" ? data.out_of_stock : (data.in_stock || []));
+    renderUnmetList(items);
   } catch (err) {
     console.error("Unmet load error:", err);
   }
@@ -1557,34 +2114,384 @@ function renderUnmetList(items) {
     card.className = "bg-white rounded-xl p-4 border border-slate-200 shadow-sm flex flex-col gap-2.5";
     
     const isNotInCatalog = state.unmetSubTab === "not_in_catalog";
+    const asks = it.request_count || it.count;
+    const units = it.total_qty || it.count;
+    const safeNameForJs = String(it.name || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    const actionHtml = isNotInCatalog
+      ? `<button type="button" onclick="openCatalogModal('${safeNameForJs}', ${Number(it.estimated_price) || 40})" class="min-h-[44px] rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs tap-active flex items-center justify-center gap-1.5 shadow-sm mt-1 transition-colors">
+           <span class="material-symbols-outlined text-[16px]">add_circle</span>
+           Add to Catalog
+         </button>`
+      : `<button type="button" onclick="switchTab('stock')" class="min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-primary font-bold text-xs tap-active flex items-center justify-center gap-1.5 border border-slate-200 mt-1 transition-colors">
+           <span class="material-symbols-outlined text-[16px]">inventory_2</span>
+           ${state.unmetSubTab === "in_stock" ? "View in Stock" : "Manage in Stock"}
+         </button>`;
 
     card.innerHTML = `
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
-          <h4 class="font-bold text-sm text-slate-900 truncate">${it.name}</h4>
-          <span class="text-xs text-slate-500">${it.category} • Asked ${it.count} times</span>
+          <h4 class="font-bold text-sm text-slate-900 truncate">${escapeHtml(it.name)}</h4>
+          <span class="text-xs text-slate-500">${escapeHtml(it.category || "General")} • Asked ${asks} time${asks === 1 ? "" : "s"}${units !== asks ? ` • ${units} units` : ""}</span>
         </div>
         <div class="text-right flex-shrink-0">
           <span class="text-xs text-slate-400 block">Est. Lost Sales</span>
           <span class="font-bold text-sm text-red-600 tabular-nums">₹${it.estimated_lost_sales}</span>
         </div>
       </div>
-      <p class="text-xs text-slate-600 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100">${it.note}</p>
-      ${
-        isNotInCatalog 
-          ? `<button type="button" onclick="openCatalogModal('${it.name.replace(/'/g, "\\'")}', ${it.estimated_price || 40})" class="min-h-[44px] rounded-xl bg-primary hover:bg-primary-hover text-white font-bold text-xs tap-active flex items-center justify-center gap-1.5 shadow-sm mt-1 transition-colors">
-               <span class="material-symbols-outlined text-[16px]">add_circle</span>
-               Add to Catalog
-             </button>`
-          : `<button type="button" onclick="switchTab('stock')" class="min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-primary font-bold text-xs tap-active flex items-center justify-center gap-1.5 border border-slate-200 mt-1 transition-colors">
-               <span class="material-symbols-outlined text-[16px]">inventory_2</span>
-               Manage in Stock
-             </button>`
-      }
+      <p class="text-xs text-slate-600 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100">${escapeHtml(it.note || "")}</p>
+      ${it.needs_review && !it.manual_override ? `<p class="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">Please check this match in Demand Intelligence.</p>` : ""}
+      ${actionHtml}
     `;
     container.appendChild(card);
   });
 }
+
+
+// ---------------------------------------------------------------- DEMAND INTELLIGENCE
+const DEMAND_STATUS_STYLES = {
+  missing_from_catalog: {
+    badge: "bg-amber-50 text-amber-800 border-amber-200",
+    bar: "bg-amber-400",
+    dot: "text-amber-500"
+  },
+  out_of_stock: {
+    badge: "bg-red-50 text-red-700 border-red-200",
+    bar: "bg-red-500",
+    dot: "text-red-500"
+  },
+  in_stock: {
+    badge: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    bar: "bg-primary",
+    dot: "text-primary"
+  }
+};
+
+async function loadDemandIntelligence() {
+  try {
+    const data = await apiFetch("/api/demand-intelligence");
+    state.demandData = data;
+
+    const emptyEl = document.getElementById("demand-empty");
+    const contentEl = document.getElementById("demand-content");
+    if (!data.has_data) {
+      if (emptyEl) {
+        emptyEl.classList.remove("hidden");
+        emptyEl.classList.add("flex");
+      }
+      if (contentEl) contentEl.classList.add("hidden");
+      return;
+    }
+
+    if (emptyEl) {
+      emptyEl.classList.add("hidden");
+      emptyEl.classList.remove("flex");
+    }
+    if (contentEl) contentEl.classList.remove("hidden");
+
+    document.getElementById("demand-stat-total").textContent = data.total_requests;
+    document.getElementById("demand-stat-total-sub").textContent = `${data.total_quantity} unit${data.total_quantity === 1 ? "" : "s"} asked`;
+
+    document.getElementById("demand-stat-groups").textContent = data.total_groups;
+    document.getElementById("demand-stat-groups-sub").textContent = `${data.total_requests} request${data.total_requests === 1 ? "" : "s"} grouped`;
+
+    document.getElementById("demand-stat-missing").textContent = data.missing_groups;
+    document.getElementById("demand-stat-missing-sub").textContent = data.missing_groups
+      ? `${data.missing_requests} request${data.missing_requests === 1 ? "" : "s"} for missing items`
+      : "nothing missing right now";
+
+    document.getElementById("demand-stat-oos").textContent = data.out_of_stock_groups;
+    document.getElementById("demand-stat-oos-sub").textContent = data.out_of_stock_groups
+      ? `${data.out_of_stock_requests} request${data.out_of_stock_requests === 1 ? "" : "s"} while out of stock`
+      : "no stock shortages reported";
+
+    const generatedEl = document.getElementById("demand-generated-at");
+    if (generatedEl && data.generated_at) {
+      const updated = new Date(data.generated_at);
+      generatedEl.textContent = isNaN(updated.getTime()) ? "" : `Updated ${updated.toLocaleString()}`;
+    }
+
+    renderDemandBarChart(data.most_requested || []);
+    renderDemandTrendChart(data.demand_trend || []);
+    renderDemandOpportunities(data.groups || []);
+    renderDemandRecommendations(data.recommendations || []);
+  } catch (err) {
+    console.error("Demand intelligence load error:", err);
+  }
+}
+
+function renderDemandBarChart(items) {
+  const container = document.getElementById("demand-bar-chart");
+  if (!container) return;
+  container.innerHTML = "";
+
+  if (!items || items.length === 0) {
+    container.innerHTML = `<p class="text-sm text-slate-400 text-center py-8">No requests to chart yet.</p>`;
+    return;
+  }
+
+  const maxCount = Math.max(...items.map(it => Number(it.request_count) || 0), 1);
+  items.forEach(it => {
+    const count = Number(it.request_count) || 0;
+    const units = Number(it.total_qty) || count;
+    const pct = Math.max(6, Math.round((count / maxCount) * 100));
+    const style = DEMAND_STATUS_STYLES[it.status] || DEMAND_STATUS_STYLES.in_stock;
+    const row = document.createElement("div");
+    row.className = "flex flex-col gap-1";
+    row.innerHTML = `
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <span class="font-semibold text-slate-700 truncate" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</span>
+        <span class="font-bold text-slate-900 tabular-nums flex-shrink-0">${count} ask${count === 1 ? "" : "s"}${units !== count ? ` <span class="text-slate-400 font-normal">(${units} units)</span>` : ""}</span>
+      </div>
+      <div class="h-2.5 rounded-full bg-slate-100 overflow-hidden">
+        <div class="h-full rounded-full ${style.bar}" style="width: ${pct}%"></div>
+      </div>
+    `;
+    container.appendChild(row);
+  });
+}
+
+function renderDemandTrendChart(series) {
+  const container = document.getElementById("demand-trend-chart");
+  if (!container) return;
+  container.innerHTML = "";
+
+  const rangeEl = document.getElementById("demand-trend-range");
+  if (rangeEl && series && series.length) {
+    rangeEl.textContent = `last ${series.length} days`;
+  }
+
+  if (!series || series.length === 0) {
+    container.innerHTML = `<p class="text-sm text-slate-400 text-center py-8">No dated requests yet.</p>`;
+    return;
+  }
+
+  const counts = series.map(point => Number(point.count) || 0);
+  const maxCount = Math.max(...counts, 1);
+  const width = 500;
+  const height = 210;
+  const padLeft = 34;
+  const padRight = 18;
+  const padTop = 20;
+  const padBottom = 34;
+  const plotWidth = width - padLeft - padRight;
+  const plotHeight = height - padTop - padBottom;
+  const lastIndex = Math.max(series.length - 1, 1);
+
+  const points = series.map((point, index) => {
+    const x = series.length === 1
+      ? padLeft + plotWidth / 2
+      : padLeft + (index / lastIndex) * plotWidth;
+    const value = Number(point.count) || 0;
+    const y = padTop + plotHeight - (value / maxCount) * plotHeight;
+    return { x, y, value, label: point.label || point.date || "" };
+  });
+
+  let gridHtml = "";
+  const gridSteps = 4;
+  for (let g = 0; g <= gridSteps; g++) {
+    const gy = padTop + plotHeight - (g / gridSteps) * plotHeight;
+    const value = Math.round((g / gridSteps) * maxCount);
+    gridHtml += `
+      <line x1="${padLeft}" y1="${gy.toFixed(1)}" x2="${width - padRight}" y2="${gy.toFixed(1)}" stroke="#E2E8F0" stroke-dasharray="3 3" stroke-width="1" />
+      <text x="${padLeft - 8}" y="${(gy + 4).toFixed(1)}" font-size="10" font-weight="600" text-anchor="end" fill="#94A3B8">${value}</text>
+    `;
+  }
+
+  const linePoints = points.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaPoints = `${padLeft},${(padTop + plotHeight).toFixed(1)} ${linePoints} ${(padLeft + plotWidth).toFixed(1)},${(padTop + plotHeight).toFixed(1)}`;
+
+  const labelEvery = Math.max(1, Math.ceil(series.length / 5));
+  let xLabelsHtml = "";
+  points.forEach((p, index) => {
+    if (index % labelEvery === 0 || index === points.length - 1) {
+      xLabelsHtml += `<text x="${p.x.toFixed(1)}" y="${(height - 10).toFixed(1)}" font-size="10" font-weight="600" text-anchor="middle" fill="#64748B">${escapeHtml(p.label)}</text>`;
+    }
+  });
+
+  let pointsHtml = "";
+  points.forEach(p => {
+    const showValue = p.value > 0 || points.length <= 7;
+    pointsHtml += `
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.5"><title>${escapeHtml(p.label)}: ${p.value} request${p.value === 1 ? "" : "s"}</title></circle>
+      ${showValue && p.value > 0 ? `<text x="${p.x.toFixed(1)}" y="${(p.y - 9).toFixed(1)}" font-size="10" font-weight="700" text-anchor="middle" fill="#1E40AF">${p.value}</text>` : ""}
+    `;
+  });
+
+  const svgHtml = `
+    <svg viewBox="0 0 ${width} ${height}" class="w-full h-auto" role="img" aria-label="Customer request trend">
+      <defs>
+        <linearGradient id="demandTrendFill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.20"/>
+          <stop offset="100%" stop-color="#3B82F6" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      ${gridHtml}
+      <polygon points="${areaPoints}" fill="url(#demandTrendFill)" />
+      ${points.length > 1 ? `<polyline fill="none" stroke="#2563EB" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${linePoints}" />` : ""}
+      ${pointsHtml}
+      ${xLabelsHtml}
+    </svg>
+  `;
+  container.innerHTML = svgHtml;
+}
+
+function renderDemandOpportunities(groups) {
+  const container = document.getElementById("demand-opportunities-list");
+  if (!container) return;
+  container.innerHTML = "";
+
+  if (!groups || groups.length === 0) {
+    container.innerHTML = `<p class="text-sm text-slate-400 text-center py-8">No demand groups to show.</p>`;
+    return;
+  }
+
+  const products = (state.demandData && state.demandData.catalog_products) || [];
+
+  groups.forEach(group => {
+    const statusStyle = DEMAND_STATUS_STYLES[group.status] || DEMAND_STATUS_STYLES.in_stock;
+    const isInStock = group.status === "in_stock";
+    const selectedId = group.product_id || "__missing__";
+    const optionsHtml = [
+      `<option value="__missing__" ${selectedId === "__missing__" ? "selected" : ""}>Not in catalogue</option>`,
+      ...products.map(product => {
+        const label = `${product.name}${Number(product.stock) <= 0 ? " (out of stock)" : ""}`;
+        return `<option value="${escapeHtml(product.product_id)}" ${selectedId === product.product_id ? "selected" : ""}>${escapeHtml(label)}</option>`;
+      })
+    ].join("");
+
+    const variants = (group.variants || []).slice(0, 3).map(v => `“${escapeHtml(v.text)}”`).join(", ");
+    const lostSales = Number(group.estimated_lost_sales) || 0;
+    const reviewLine = group.needs_review && !group.manual_override
+      ? `<p class="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">Please confirm this match, or choose the right item below.</p>`
+      : "";
+
+    const card = document.createElement("div");
+    card.className = `rounded-xl p-4 border shadow-sm flex flex-col gap-2.5 ${
+      isInStock ? "bg-slate-50/80 border-slate-200" : "bg-white border-slate-200"
+    }`;
+    card.innerHTML = `
+      <div class="flex items-start justify-between gap-2 flex-wrap">
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <h4 class="font-bold text-sm text-slate-900">${escapeHtml(group.name)}</h4>
+            <span class="text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusStyle.badge}">${escapeHtml(group.status_label || "")}</span>
+            ${group.manual_override ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-teal-50 text-primary border-teal-200">Manual match</span>` : ""}
+          </div>
+          <span class="text-xs text-slate-500">Asked ${group.request_count} time${group.request_count === 1 ? "" : "s"} • ${group.total_qty} unit${group.total_qty === 1 ? "" : "s"} • ${escapeHtml(group.category || "General")}</span>
+        </div>
+        <div class="text-right flex-shrink-0">
+          <span class="text-[11px] text-slate-400 block">Est. Lost Sales</span>
+          <span class="font-bold text-sm ${lostSales > 0 ? "text-red-600" : "text-slate-400"} tabular-nums">₹${lostSales.toFixed(2)}</span>
+        </div>
+      </div>
+      <p class="text-xs text-slate-600 bg-slate-50 px-3 py-1.5 rounded-lg border border-slate-100">${escapeHtml(group.note || "")}</p>
+      ${variants ? `<p class="text-[11px] text-slate-400">Customer wording: ${variants}</p>` : ""}
+      ${reviewLine}
+      <div class="flex flex-col sm:flex-row sm:items-center gap-2 pt-0.5 print:hidden">
+        <label class="text-[11px] font-bold text-slate-500 flex-shrink-0" for="demand-match-${group.group_key}">Match to catalogue:</label>
+        <select id="demand-match-${group.group_key}" class="flex-1 min-w-0 h-9 px-2.5 bg-white text-xs font-semibold text-slate-800 rounded-lg border border-slate-300 focus:outline-none focus:border-primary">
+          ${optionsHtml}
+        </select>
+        <button type="button" onclick="saveDemandMatch('${group.group_key}')" class="h-9 px-3 rounded-lg bg-primary hover:bg-primary-hover text-white text-xs font-bold tap-active transition-colors">Apply</button>
+        ${group.manual_override ? `<button type="button" onclick="resetDemandMatch('${group.group_key}')" class="h-9 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition-colors">Reset</button>` : ""}
+        ${group.status === "missing_from_catalog" ? `<button type="button" onclick="openCatalogModal('${String(group.name || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}', ${Number(group.estimated_price) || 40})" class="h-9 px-3 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold border border-amber-200 transition-colors">Add to Catalog</button>` : ""}
+      </div>
+    `;
+    container.appendChild(card);
+  });
+}
+
+function renderDemandRecommendations(recommendations) {
+  const container = document.getElementById("demand-recommendations");
+  if (!container) return;
+  container.innerHTML = "";
+
+  if (!recommendations || recommendations.length === 0) {
+    container.innerHTML = `<p class="text-sm text-slate-400">No recommendations yet.</p>`;
+    return;
+  }
+
+  recommendations.forEach((text, index) => {
+    const row = document.createElement("div");
+    row.className = "flex items-start gap-2.5 bg-slate-50 rounded-xl p-3 border border-slate-100";
+    row.innerHTML = `
+      <span class="material-symbols-outlined text-primary text-[18px] flex-shrink-0 mt-0.5">${index === 0 ? "priority_high" : "arrow_forward"}</span>
+      <p class="text-xs text-slate-700 font-medium leading-relaxed">${escapeHtml(text)}</p>
+    `;
+    container.appendChild(row);
+  });
+}
+
+function findDemandGroup(groupKey) {
+  return ((state.demandData && state.demandData.groups) || []).find(g => g.group_key === groupKey);
+}
+
+async function saveDemandMatch(groupKey) {
+  const select = document.getElementById(`demand-match-${groupKey}`);
+  if (!select) return;
+  const value = select.value;
+  const group = findDemandGroup(groupKey);
+  const action = value === "__missing__" ? "missing" : "match";
+  try {
+    await apiFetch("/api/demand/override", {
+      method: "POST",
+      body: JSON.stringify({
+        group_key: groupKey,
+        sample_text: group ? group.name : "",
+        action,
+        product_id: action === "match" ? value : null
+      })
+    });
+    showToast(action === "missing" ? "Marked as not in catalogue" : "Match updated");
+    await loadDemandIntelligence();
+  } catch (err) {
+    // apiFetch already surfaces the error toast
+  }
+}
+
+async function resetDemandMatch(groupKey) {
+  try {
+    await apiFetch("/api/demand/override", {
+      method: "POST",
+      body: JSON.stringify({ group_key: groupKey, action: "clear" })
+    });
+    showToast("Automatic match restored");
+    await loadDemandIntelligence();
+  } catch (err) {
+    // apiFetch already surfaces the error toast
+  }
+}
+
+async function submitDemandQuickRequest() {
+  const input = document.getElementById("demand-quick-input");
+  const qtyInput = document.getElementById("demand-quick-qty");
+  const text = input ? input.value.trim() : "";
+  const qty = parseInt(qtyInput?.value || "1", 10) || 1;
+  if (!text) {
+    showToast("Please enter an item name", true);
+    return;
+  }
+  try {
+    await apiFetch("/api/unmet", {
+      method: "POST",
+      body: JSON.stringify({ text, qty })
+    });
+    if (input) input.value = "";
+    if (qtyInput) qtyInput.value = "1";
+    showToast("Customer request logged");
+    await loadDemandIntelligence();
+  } catch (err) {
+    showToast("Failed to log request", true);
+  }
+}
+
+document.getElementById("btn-demand-quick-log")?.addEventListener("click", submitDemandQuickRequest);
+document.getElementById("demand-quick-input")?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    submitDemandQuickRequest();
+  }
+});
 
 
 // ---------------------------------------------------------------- TAB 5: GROUPS
@@ -1890,13 +2797,408 @@ async function submitCatalogProduct() {
     await loadStock();
     await loadUnmet();
     await loadInsights();
+    if (state.activeTab === "demand") await loadDemandIntelligence();
   } catch (err) {
     showToast("Failed to create product", true);
   }
 }
 
 
+// ---------------------------------------------------------------- Global AI Store Assistant
+const AI_MESSAGES_STORAGE_KEY = "kirana_ai_messages_v1";
+const AI_LAUNCHER_STORAGE_KEY = "kirana_ai_launcher_position_v1";
+
+const assistantState = {
+  messages: [],
+  busy: false,
+  isOpen: false,
+  dragging: false,
+  dragMoved: false,
+  suppressClick: false,
+  dragStartX: 0,
+  dragStartY: 0,
+  dragStartLeft: 0,
+  dragStartTop: 0
+};
+
+function getAssistantWelcomeMessage() {
+  return {
+    role: "assistant",
+    welcome: true,
+    content: "Hi! I'm Kirana AI, your store assistant. Ask me about sales, inventory, products, low-stock items, best sellers, demand forecasts or restocking."
+  };
+}
+
+function readAssistantStorage(key, fallback) {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw);
+  } catch (err) {
+    return fallback;
+  }
+}
+
+function writeAssistantStorage(key, value) {
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    // Storage may be unavailable in private browsing; conversation still works in memory.
+  }
+}
+
+function persistAssistantMessages() {
+  const toSave = assistantState.messages
+    .slice(-60)
+    .map((msg) => ({
+      role: msg.role,
+      content: String(msg.content || ""),
+      error: !!msg.error,
+      welcome: !!msg.welcome
+    }));
+  writeAssistantStorage(AI_MESSAGES_STORAGE_KEY, toSave);
+}
+
+function formatAssistantReply(text) {
+  const escaped = escapeHtml(text || "");
+  return escaped.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+}
+
+function scrollAssistantToBottom() {
+  const container = document.getElementById("ai-messages");
+  if (!container) return;
+  const applyScroll = () => {
+    container.scrollTop = container.scrollHeight;
+  };
+  applyScroll();
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(applyScroll);
+  }
+}
+
+function renderAssistantMessages() {
+  const container = document.getElementById("ai-messages");
+  if (!container) return;
+  container.innerHTML = "";
+
+  assistantState.messages.forEach((msg) => {
+    const row = document.createElement("div");
+    const isUser = msg.role === "user";
+    row.className = `ai-msg ${isUser ? "ai-msg-user" : "ai-msg-assistant"}${msg.error ? " ai-msg-error" : ""}`;
+
+    const bubble = document.createElement("div");
+    bubble.className = "ai-bubble";
+    if (isUser || msg.error) {
+      bubble.textContent = String(msg.content || "");
+    } else {
+      bubble.innerHTML = formatAssistantReply(msg.content);
+    }
+    row.appendChild(bubble);
+    container.appendChild(row);
+  });
+
+  if (assistantState.busy) {
+    const typingRow = document.createElement("div");
+    typingRow.className = "ai-msg ai-msg-assistant";
+    typingRow.id = "ai-typing-row";
+    const typing = document.createElement("div");
+    typing.className = "ai-typing";
+    typing.innerHTML = "<span></span><span></span><span></span>";
+    typingRow.appendChild(typing);
+    container.appendChild(typingRow);
+  }
+
+  scrollAssistantToBottom();
+}
+
+function updateAssistantBusyUI() {
+  const sendBtn = document.getElementById("ai-send");
+  if (sendBtn) sendBtn.disabled = assistantState.busy;
+  document.querySelectorAll(".ai-prompt-chip").forEach((chip) => {
+    chip.disabled = assistantState.busy;
+  });
+  const panel = document.getElementById("ai-panel");
+  if (panel) panel.setAttribute("aria-busy", assistantState.busy ? "true" : "false");
+}
+
+function positionAssistantPanel() {
+  const panel = document.getElementById("ai-panel");
+  const launcher = document.getElementById("ai-launcher");
+  if (!panel || !launcher || panel.classList.contains("hidden")) return;
+
+  if (window.innerWidth <= 640) {
+    panel.style.left = "";
+    panel.style.top = "";
+    panel.style.width = "";
+    panel.style.height = "";
+    panel.style.right = "";
+    panel.style.bottom = "";
+    return;
+  }
+
+  const margin = 12;
+  const width = Math.min(380, window.innerWidth - margin * 2);
+  const height = Math.min(600, window.innerHeight - margin * 2);
+  const launcherRect = launcher.getBoundingClientRect();
+
+  let left = launcherRect.right - width;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  left = Math.min(Math.max(left, margin), maxLeft);
+
+  let top = launcherRect.top - 12 - height;
+  if (top < margin) {
+    const belowLauncher = launcherRect.bottom + 12;
+    if (belowLauncher + height <= window.innerHeight - margin) {
+      top = belowLauncher;
+    } else {
+      top = margin;
+    }
+  }
+  const maxTop = Math.max(margin, window.innerHeight - height - margin);
+  top = Math.min(Math.max(top, margin), maxTop);
+
+  panel.style.width = `${width}px`;
+  panel.style.height = `${height}px`;
+  panel.style.left = `${left}px`;
+  panel.style.top = `${top}px`;
+  panel.style.right = "auto";
+  panel.style.bottom = "auto";
+}
+
+function setAssistantOpen(open) {
+  const panel = document.getElementById("ai-panel");
+  const launcher = document.getElementById("ai-launcher");
+  if (!panel) return;
+  assistantState.isOpen = !!open;
+  if (open) {
+    panel.classList.remove("hidden");
+    if (launcher) launcher.setAttribute("aria-expanded", "true");
+    positionAssistantPanel();
+    renderAssistantMessages();
+    if (window.innerWidth > 640) {
+      setTimeout(() => {
+        const input = document.getElementById("ai-input");
+        if (input && !assistantState.busy) input.focus();
+      }, 40);
+    }
+  } else {
+    panel.classList.add("hidden");
+    if (launcher) launcher.setAttribute("aria-expanded", "false");
+  }
+}
+
+function clampAssistantLauncher() {
+  const launcher = document.getElementById("ai-launcher");
+  if (!launcher) return;
+  if (!launcher.style.left || launcher.style.left === "auto") return;
+  const rect = launcher.getBoundingClientRect();
+  const width = rect.width || 54;
+  const height = rect.height || 54;
+  const margin = 8;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  const maxTop = Math.max(margin, window.innerHeight - height - margin);
+  const currentLeft = parseFloat(launcher.style.left);
+  const currentTop = parseFloat(launcher.style.top);
+  const left = Math.min(Math.max(Number.isFinite(currentLeft) ? currentLeft : rect.left, margin), maxLeft);
+  const top = Math.min(Math.max(Number.isFinite(currentTop) ? currentTop : rect.top, margin), maxTop);
+  launcher.style.left = `${left}px`;
+  launcher.style.top = `${top}px`;
+}
+
+function finishAssistantDrag(event) {
+  const launcher = document.getElementById("ai-launcher");
+  if (!launcher || !assistantState.dragging) return;
+  assistantState.dragging = false;
+  launcher.classList.remove("ai-dragging");
+  try {
+    if (event && event.pointerId !== undefined) launcher.releasePointerCapture(event.pointerId);
+  } catch (err) {
+    // Ignore capture release errors.
+  }
+  if (assistantState.dragMoved) {
+    const rect = launcher.getBoundingClientRect();
+    writeAssistantStorage(AI_LAUNCHER_STORAGE_KEY, { left: rect.left, top: rect.top });
+    assistantState.suppressClick = true;
+    setTimeout(() => {
+      assistantState.suppressClick = false;
+    }, 60);
+  }
+}
+
+async function sendAssistantMessage(text) {
+  const cleaned = String(text || "").trim();
+  if (!cleaned || assistantState.busy) return;
+
+  const input = document.getElementById("ai-input");
+  if (input && input.value.trim() === cleaned) {
+    input.value = "";
+  }
+
+  const history = assistantState.messages
+    .filter((msg) => !msg.welcome && !msg.error && (msg.role === "user" || msg.role === "assistant"))
+    .slice(-10)
+    .map((msg) => ({ role: msg.role, content: String(msg.content || "") }));
+
+  assistantState.messages.push({ role: "user", content: cleaned });
+  assistantState.busy = true;
+  persistAssistantMessages();
+  updateAssistantBusyUI();
+  renderAssistantMessages();
+
+  try {
+    const response = await fetch("/api/assistant/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: cleaned, history })
+    });
+
+    let data = {};
+    try {
+      data = await response.json();
+    } catch (err) {
+      data = {};
+    }
+
+    if (!response.ok) {
+      throw new Error(data.detail || "The assistant could not respond right now.");
+    }
+
+    const reply = String(data.reply || "").trim() || "I couldn't produce a reply. Please try again.";
+    assistantState.messages.push({ role: "assistant", content: reply });
+  } catch (err) {
+    let friendly = err && err.message ? err.message : "";
+    if (!friendly || /failed to fetch|networkerror|load failed/i.test(friendly)) {
+      friendly = "I can't reach the store assistant right now. Please make sure the app server and Ollama are running, then try again.";
+    }
+    assistantState.messages.push({ role: "assistant", content: friendly, error: true });
+  } finally {
+    assistantState.busy = false;
+    persistAssistantMessages();
+    updateAssistantBusyUI();
+    renderAssistantMessages();
+    if (window.innerWidth > 640) {
+      const inputEl = document.getElementById("ai-input");
+      if (inputEl) inputEl.focus();
+    }
+  }
+}
+
+function initAssistant() {
+  const launcher = document.getElementById("ai-launcher");
+  const panel = document.getElementById("ai-panel");
+  const form = document.getElementById("ai-form");
+  if (!launcher || !panel) return;
+
+  launcher.setAttribute("aria-controls", "ai-panel");
+  launcher.setAttribute("aria-expanded", "false");
+
+  const storedMessages = readAssistantStorage(AI_MESSAGES_STORAGE_KEY, null);
+  if (Array.isArray(storedMessages) && storedMessages.length > 0) {
+    assistantState.messages = storedMessages
+      .filter((msg) => msg && (msg.role === "user" || msg.role === "assistant") && String(msg.content || "").trim())
+      .map((msg) => ({
+        role: msg.role,
+        content: String(msg.content || ""),
+        error: !!msg.error,
+        welcome: !!msg.welcome
+      }));
+  }
+  if (!assistantState.messages.length) {
+    assistantState.messages = [getAssistantWelcomeMessage()];
+  }
+
+  const savedPosition = readAssistantStorage(AI_LAUNCHER_STORAGE_KEY, null);
+  if (savedPosition && Number.isFinite(savedPosition.left) && Number.isFinite(savedPosition.top)) {
+    launcher.style.left = `${savedPosition.left}px`;
+    launcher.style.top = `${savedPosition.top}px`;
+    launcher.style.right = "auto";
+    launcher.style.bottom = "auto";
+    clampAssistantLauncher();
+  }
+
+  launcher.addEventListener("click", (event) => {
+    if (assistantState.suppressClick) {
+      event.preventDefault();
+      return;
+    }
+    setAssistantOpen(!assistantState.isOpen);
+  });
+
+  launcher.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    const rect = launcher.getBoundingClientRect();
+    assistantState.dragging = true;
+    assistantState.dragMoved = false;
+    assistantState.dragStartX = event.clientX;
+    assistantState.dragStartY = event.clientY;
+    assistantState.dragStartLeft = rect.left;
+    assistantState.dragStartTop = rect.top;
+    launcher.classList.add("ai-dragging");
+    try {
+      launcher.setPointerCapture(event.pointerId);
+    } catch (err) {
+      // Ignore capture errors.
+    }
+  });
+
+  launcher.addEventListener("pointermove", (event) => {
+    if (!assistantState.dragging) return;
+    const dx = event.clientX - assistantState.dragStartX;
+    const dy = event.clientY - assistantState.dragStartY;
+    if (!assistantState.dragMoved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+      assistantState.dragMoved = true;
+    }
+    if (!assistantState.dragMoved) return;
+    const rect = launcher.getBoundingClientRect();
+    const width = rect.width || 54;
+    const height = rect.height || 54;
+    const margin = 8;
+    const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - height - margin);
+    const left = Math.min(Math.max(assistantState.dragStartLeft + dx, margin), maxLeft);
+    const top = Math.min(Math.max(assistantState.dragStartTop + dy, margin), maxTop);
+    launcher.style.left = `${left}px`;
+    launcher.style.top = `${top}px`;
+    launcher.style.right = "auto";
+    launcher.style.bottom = "auto";
+    if (assistantState.isOpen) positionAssistantPanel();
+  });
+
+  launcher.addEventListener("pointerup", finishAssistantDrag);
+  launcher.addEventListener("pointercancel", finishAssistantDrag);
+
+  const minimizeBtn = document.getElementById("ai-minimize");
+  if (minimizeBtn) minimizeBtn.addEventListener("click", () => setAssistantOpen(false));
+  const closeBtn = document.getElementById("ai-close");
+  if (closeBtn) closeBtn.addEventListener("click", () => setAssistantOpen(false));
+
+  document.querySelectorAll(".ai-prompt-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const promptText = chip.getAttribute("data-ai-prompt") || chip.textContent.trim();
+      sendAssistantMessage(promptText);
+    });
+  });
+
+  if (form) {
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const inputEl = document.getElementById("ai-input");
+      sendAssistantMessage(inputEl ? inputEl.value : "");
+    });
+  }
+
+  window.addEventListener("resize", () => {
+    clampAssistantLauncher();
+    if (assistantState.isOpen) positionAssistantPanel();
+  });
+
+  renderAssistantMessages();
+  updateAssistantBusyUI();
+}
+
+
 // ---------------------------------------------------------------- Initial Boot
 document.addEventListener("DOMContentLoaded", () => {
   switchTab("insights");
+  initAssistant();
 });

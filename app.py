@@ -20,6 +20,8 @@ from db import (
     add_stock_purchase,
     adjust_stock,
     add_unmet_request,
+    set_demand_override,
+    clear_demand_override,
     create_catalog_product,
     record_feedback,
     get_last_completed_order,
@@ -28,8 +30,10 @@ from db import (
 )
 from services.predict import get_predictions, get_prediction_for_product, invalidate_cache
 from services.unmet import get_ranked_unmet_groups
+from services.demand_intelligence import get_demand_intelligence, invalidate_demand_cache
 from services.groups import get_quickpicks, get_product_groups_analytics
-import pandas as pd
+from services.features import get_daily_sales_series
+from services.assistant import generate_reply, AssistantUnavailableError
 
 app = FastAPI(title="Kirana Insight API", version="1.0.0")
 
@@ -77,6 +81,13 @@ class UnmetRequestModel(BaseModel):
     qty: int = 1
 
 
+class DemandOverrideModel(BaseModel):
+    group_key: str
+    sample_text: Optional[str] = ""
+    action: str
+    product_id: Optional[str] = None
+
+
 class CatalogCreateModel(BaseModel):
     name: str
     price: float = Field(gt=0)
@@ -89,6 +100,16 @@ class FeedbackModel(BaseModel):
     alert_id: str
     product_id: str
     useful: int
+
+
+class AssistantHistoryItem(BaseModel):
+    role: str
+    content: str
+
+
+class AssistantChatModel(BaseModel):
+    message: str
+    history: Optional[List[AssistantHistoryItem]] = None
 
 
 # ---------------------------------------------------------------- API Endpoints
@@ -189,24 +210,33 @@ def get_forecast(product_id: str = Query(...)):
     if not pred:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    from config import HISTORY_CSV
-    df = pd.read_csv(HISTORY_CSV, parse_dates=["date"])
-    prod_hist = df[df.product_id == product_id].sort_values("date")
-
-    # Actual last 14 days
-    last14 = prod_hist.tail(14)
+    # Actual last 14 days from live database transactions (zero-sale days included)
+    live_series_14 = get_daily_sales_series(product_id, days=14)
     actual_days = []
-    for _, r in last14.iterrows():
+    for r in live_series_14:
         actual_days.append({
             "date": r["date"].strftime("%b %d"),
             "day": r["date"].strftime("%a"),
             "units": float(r["units_sold"])
         })
 
-    # Weekday pattern to spread 7-day forecast
-    dow_means = prod_hist.groupby("day_of_week")["units_sold"].mean()
-    total_mean = dow_means.sum() or 1.0
-    dow_weights = (dow_means / total_mean).to_dict()
+    # Weekday pattern to spread 7-day forecast using the last 28 live days
+    live_series_28 = get_daily_sales_series(product_id, days=28)
+    dow_totals = {i: 0.0 for i in range(7)}
+    dow_counts = {i: 0 for i in range(7)}
+    for r in live_series_28:
+        weekday = r["date"].weekday()
+        dow_totals[weekday] += float(r["units_sold"])
+        dow_counts[weekday] += 1
+    dow_means = {
+        d: (dow_totals[d] / dow_counts[d]) if dow_counts[d] else 0.0
+        for d in range(7)
+    }
+    total_mean = sum(dow_means.values())
+    if total_mean > 0:
+        dow_weights = {d: dow_means[d] / total_mean for d in range(7)}
+    else:
+        dow_weights = {d: 1.0 / 7.0 for d in range(7)}
 
     # Next 7 days forecast starting from tomorrow
     days_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
@@ -234,7 +264,8 @@ def get_forecast(product_id: str = Query(...)):
         "range_low": pred["range_low"],
         "range_high": pred["range_high"],
         "range_label": "Estimated range",
-        "model_basis": "Based on the last 28 days of sales"
+        "model_basis": "Based on the last 28 days of sales",
+        "insufficient_history": pred.get("insufficient_history", False),
     }
 
 
@@ -368,13 +399,44 @@ def post_stock_adjust(data: AdjustStockModel):
 def post_unmet(data: UnmetRequestModel):
     """Logs an unmet demand request from customer."""
     add_unmet_request(data.text, data.qty)
+    invalidate_demand_cache()
     return {"success": True, "message": "Unmet request logged"}
 
 
 @app.get("/api/unmet")
 def get_unmet():
-    """Returns ranked fuzzy-grouped unmet requests split into not_in_catalog and out_of_stock."""
+    """Returns ranked grouped unmet requests split into catalogue buckets."""
     return get_ranked_unmet_groups()
+
+
+@app.get("/api/demand-intelligence")
+def get_demand():
+    """Returns DB-driven customer demand metrics, charts, opportunities and recommendations."""
+    return get_demand_intelligence()
+
+
+@app.post("/api/demand/override")
+def post_demand_override(data: DemandOverrideModel):
+    """Stores or clears a manual catalogue match correction for a demand group."""
+    group_key = str(data.group_key or "").strip()
+    if not group_key:
+        raise HTTPException(status_code=400, detail="group_key is required")
+    action = str(data.action or "").strip().lower()
+    if action not in ("match", "missing", "clear"):
+        raise HTTPException(status_code=400, detail="action must be match, missing or clear")
+    if action == "clear":
+        clear_demand_override(group_key)
+    elif action == "missing":
+        set_demand_override(group_key, "missing", None, data.sample_text or "", "Manual: not in catalogue")
+    else:
+        product_id = str(data.product_id or "").strip()
+        if not product_id:
+            raise HTTPException(status_code=400, detail="product_id is required to match an item")
+        if not get_product(product_id):
+            raise HTTPException(status_code=404, detail="Product not found in catalogue")
+        set_demand_override(group_key, "match", product_id, data.sample_text or "", "Manual match")
+    invalidate_demand_cache()
+    return {"success": True, "message": "Match updated"}
 
 
 @app.post("/api/catalog")
@@ -436,6 +498,21 @@ def get_repeat_order():
     if not last_order:
         raise HTTPException(status_code=404, detail="No previous order found")
     return last_order
+
+
+@app.post("/api/assistant/chat")
+def post_assistant_chat(data: AssistantChatModel):
+    """Local Ollama-backed store assistant with read-only tool calling."""
+    message = str(data.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Message is required")
+    history = [{"role": item.role, "content": item.content} for item in (data.history or [])]
+    try:
+        return generate_reply(message, history)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except AssistantUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
 
 
 # ---------------------------------------------------------------- Static Files

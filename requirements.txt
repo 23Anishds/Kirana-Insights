@@ -10,3 +10,4 @@ seaborn
 fastapi
 uvicorn
 psycopg2-binary
+sentence-transformers   # local demand grouping (all-MiniLM-L6-v2)

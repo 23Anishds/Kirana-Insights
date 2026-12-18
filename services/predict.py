@@ -1,39 +1,39 @@
 """ML prediction service for Kirana Insight.
-Integrates trained LightGBM models with live database stock and validation residuals.
+
+Generates model features from live database transactions (via
+``services.features``) and scores them with the existing LightGBM bundle.
+Stock changes never retrain the model; they only refresh feature snapshots and
+invalidate the in-memory prediction cache.
 """
 import math
 import joblib
 import numpy as np
 import pandas as pd
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 
 from config import (
     MODELS_PATH,
-    LATEST_FEATURES_CSV,
-    STORE_ID,
+    DEFAULT_LEAD_DAYS,
+    DEFAULT_SAFETY_STOCK,
     URGENT_PROB_THRESHOLD,
     SOON_PROB_THRESHOLD,
     SAFETY_STOCK_Z,
     RESIDUAL_Q10,
     RESIDUAL_Q90,
 )
-from db import get_live_stock, get_all_products
+from db import get_all_products, get_live_stock
+from services.features import compute_features
 
 # Global in-memory cache
 _BUNDLE = None
-_BASELINE_FEATURES_DF = None
 _PREDICTIONS_CACHE = None
 
 
 def load_model_bundle():
-    global _BUNDLE, _BASELINE_FEATURES_DF
+    global _BUNDLE
     if _BUNDLE is None:
         _BUNDLE = joblib.load(MODELS_PATH)
-    if _BASELINE_FEATURES_DF is None:
-        _BASELINE_FEATURES_DF = pd.read_csv(LATEST_FEATURES_CSV, parse_dates=["date"])
-        if STORE_ID:
-            _BASELINE_FEATURES_DF = _BASELINE_FEATURES_DF[_BASELINE_FEATURES_DF.store_id == STORE_ID].copy()
-    return _BUNDLE, _BASELINE_FEATURES_DF
+    return _BUNDLE
 
 
 def invalidate_cache():
@@ -41,57 +41,123 @@ def invalidate_cache():
     _PREDICTIONS_CACHE = None
 
 
+def _build_model_matrix(bundle, feature_rows):
+    """Builds a validated, correctly ordered numeric matrix for the bundle."""
+    feature_names = list(bundle["features"])
+    rows = []
+    for row in feature_rows:
+        features = row.get("features", {})
+        values = []
+        for name in feature_names:
+            try:
+                number = float(features.get(name, 0.0))
+            except (TypeError, ValueError):
+                number = 0.0
+            if not math.isfinite(number):
+                number = 0.0
+            values.append(number)
+        rows.append(values)
+    frame = pd.DataFrame(rows, columns=feature_names)
+    if frame.isna().any().any():
+        frame = frame.fillna(0.0)
+    return frame[feature_names]
+
+
+def _predict_bundle(bundle, feature_rows):
+    """Returns (forecast_7d, low, high, stockout_prob) arrays."""
+    if not feature_rows:
+        empty = np.array([], dtype=float)
+        return empty, empty, empty, empty
+    X = _build_model_matrix(bundle, feature_rows)
+    Xt = bundle["pre"].transform(X)
+
+    pred = np.clip(bundle["reg"].predict(Xt), 0, None)
+    prob = bundle["clf"].predict_proba(Xt)[:, 1]
+
+    if "low" in bundle and bundle["low"] is not None:
+        low = np.clip(bundle["low"].predict(Xt), 0, None)
+    else:
+        low = np.clip(pred + RESIDUAL_Q10, 0, None)
+    if "high" in bundle and bundle["high"] is not None:
+        high = np.clip(bundle["high"].predict(Xt), 0, None)
+    else:
+        high = np.clip(pred + RESIDUAL_Q90, 0, None)
+    low = np.minimum(low, pred)
+    high = np.maximum(high, pred)
+    return pred, low, high, prob
+
+
+def _lead_days_for(product_meta: Dict[str, Any]) -> int:
+    raw = product_meta.get("lead_days")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 0
+    if value <= 0:
+        return int(DEFAULT_LEAD_DAYS)
+    return value
+
+
 def get_predictions() -> Dict[str, Dict[str, Any]]:
-    """Generates or retrieves cached predictions for all products using live stock."""
+    """Generates or retrieves cached predictions for all products from live data."""
     global _PREDICTIONS_CACHE
     if _PREDICTIONS_CACHE is not None:
         return _PREDICTIONS_CACHE
 
-    bundle, base_df = load_model_bundle()
-    live_stocks = get_live_stock()
+    bundle = load_model_bundle()
     db_products = {p["product_id"]: p for p in get_all_products()}
+    live_stocks = get_live_stock()
+    feature_rows = compute_features()
 
-    # Work on a copy of features
-    df = base_df.copy()
+    sufficient_pids = [
+        pid for pid, row in feature_rows.items()
+        if pid in db_products and row.get("sufficient_history")
+    ]
+    sufficient_rows = [feature_rows[pid] for pid in sufficient_pids]
+    pred_arr, low_arr, high_arr, prob_arr = _predict_bundle(bundle, sufficient_rows)
+    score_by_pid = {
+        pid: (float(pred_arr[i]), float(low_arr[i]), float(high_arr[i]), float(prob_arr[i]))
+        for i, pid in enumerate(sufficient_pids)
+    }
 
-    # Override stale stock in feature row with current live stock
-    for idx, row in df.iterrows():
-        pid = row["product_id"]
-        live_stock = max(0, int(live_stocks.get(pid, row["stock_end"])))
-        roll7_mean = max(0.01, float(row.get("roll7_mean", 1.0)))
+    results: Dict[str, Dict[str, Any]] = {}
+    for pid, pmeta in db_products.items():
+        row = feature_rows.get(pid)
+        live_stock = max(0, int(live_stocks.get(pid, pmeta.get("stock", 0)) or 0))
+        lead_days = _lead_days_for(pmeta)
+        sufficient = bool(row and row.get("sufficient_history"))
+        features = row.get("features", {}) if row else {}
+        extended = row.get("extended", {}) if row else {}
+        roll28_mean = float(features.get("roll28_mean", 0.0) or 0.0)
+        roll28_std = float(features.get("roll28_std", 0.0) or 0.0)
 
-        df.at[idx, "stock_start"] = live_stock
-        df.at[idx, "stock_end"] = live_stock
-        df.at[idx, "days_of_cover"] = live_stock / roll7_mean
-        df.at[idx, "cover_ratio"] = live_stock / (roll7_mean * 7 + 1)
-        df.at[idx, "low_stock"] = 1 if live_stock <= roll7_mean * 2 else 0
-        df.at[idx, "stockout_flag"] = 1 if live_stock == 0 else 0
+        if sufficient and pid in score_by_pid:
+            raw_pred, raw_low, raw_high, raw_prob = score_by_pid[pid]
+            forecast_7d_raw = max(0.0, raw_pred)
+            forecast_7d = round(forecast_7d_raw, 1)
+            stockout_prob_3d = round(float(np.clip(raw_prob, 0.0, 1.0)), 3)
+            range_low = max(0.0, round(float(raw_low), 1))
+            range_high = max(range_low, round(float(raw_high), 1))
+            if range_high <= range_low:
+                range_high = round(range_low + 0.1, 1)
+            safety_stock = SAFETY_STOCK_Z * roll28_std * math.sqrt(lead_days)
+            daily_demand = round(forecast_7d / 7.0, 2)
+            lead_time_demand = round(daily_demand * lead_days, 2)
+            reason_prefix = ""
+        else:
+            # New / never-sold products: do not fabricate a model forecast.
+            forecast_7d_raw = 0.0
+            forecast_7d = 0.0
+            stockout_prob_3d = 0.0
+            range_low = 0.0
+            range_high = 0.0
+            safety_stock = float(DEFAULT_SAFETY_STOCK)
+            daily_demand = 0.0
+            lead_time_demand = 0.0
+            reason_prefix = "Insufficient sales history to forecast reliably. "
 
-    # Transform features with saved preprocessor pipeline
-    X = bundle["pre"].transform(df[bundle["features"]])
-
-    # Predict regression (7-day demand) and classification (3-day stockout prob)
-    pred_7d_raw = np.clip(bundle["reg"].predict(X), 0, None)
-    prob_3d_raw = bundle["clf"].predict_proba(X)[:, 1]
-
-    results = {}
-    for i, (_, row) in enumerate(df.iterrows()):
-        pid = row["product_id"]
-        product_meta = db_products.get(pid, {})
-        name = product_meta.get("name", pid)
-        category = product_meta.get("category", row.get("category", "General"))
-        section = product_meta.get("shelf_section", "counter")
-        lead_days = int(product_meta.get("lead_days", 2))
-        live_stock = max(0, int(live_stocks.get(pid, int(row["stock_end"]))))
-
-        forecast_7d = round(float(pred_7d_raw[i]), 1)
-        daily_demand = max(0.1, round(forecast_7d / 7.0, 1))
-        stockout_prob_3d = round(float(prob_3d_raw[i]), 3)
-
-        # Days of runway left
         days_left = max(0.0, round(live_stock / max(daily_demand, 0.1), 1))
 
-        # Risk classification
         if live_stock == 0:
             risk = "urgent"
         elif days_left <= lead_days or stockout_prob_3d >= URGENT_PROB_THRESHOLD:
@@ -101,30 +167,27 @@ def get_predictions() -> Dict[str, Dict[str, Any]]:
         else:
             risk = "ok"
 
-        # Truthful reason template
-        if live_stock == 0:
+        if reason_prefix:
+            reason = f"{reason_prefix}Current stock is {live_stock}."
+        elif live_stock == 0:
             reason = f"Out of stock! Daily sales demand is about {daily_demand:.1f} units."
-        elif risk == "urgent":
-            reason = f"Stock is {live_stock} and you sell about {daily_demand:.1f} a day (runs out in {int(days_left)} days)."
-        elif risk == "soon":
+        elif risk in ("urgent", "soon"):
             reason = f"Stock is {live_stock} and you sell about {daily_demand:.1f} a day (runs out in {int(days_left)} days)."
         else:
             reason = f"Stock is {live_stock} and you sell about {daily_demand:.1f} a day."
 
-        # Safety stock & suggested reorder quantity
-        roll28_std = max(0.1, float(row.get("roll28_std", 1.0)))
-        safety_stock = SAFETY_STOCK_Z * roll28_std * math.sqrt(lead_days)
-        suggested_qty = max(0, int(math.ceil(forecast_7d + safety_stock - live_stock)))
-
-        # Forecast range based on 10th & 90th percentile validation residuals
-        range_low = max(0.0, round(forecast_7d + RESIDUAL_Q10, 1))
-        range_high = max(forecast_7d, round(forecast_7d + RESIDUAL_Q90, 1))
+        # Smart replenishment: demand during lead time + safety stock - current stock.
+        safety_stock_display = round(float(safety_stock), 1)
+        suggested_qty = max(
+            0,
+            int(math.ceil(lead_time_demand + safety_stock_display - live_stock)),
+        )
 
         results[pid] = {
             "product_id": pid,
-            "name": name,
-            "category": category,
-            "shelf_section": section,
+            "name": pmeta.get("name", pid),
+            "category": pmeta.get("category", "General"),
+            "shelf_section": pmeta.get("shelf_section", "counter"),
             "stock": live_stock,
             "lead_days": lead_days,
             "forecast_units_7d": forecast_7d,
@@ -133,38 +196,24 @@ def get_predictions() -> Dict[str, Dict[str, Any]]:
             "days_left": days_left,
             "risk": risk,
             "reason": reason,
-            "safety_stock": round(safety_stock, 1),
+            "safety_stock": safety_stock_display,
             "suggested_reorder_qty": suggested_qty,
+            "lead_time_demand": round(lead_time_demand, 2),
             "range_low": range_low,
             "range_high": range_high,
-            "roll28_mean": round(float(row.get("roll28_mean", 0)), 1),
+            "roll28_mean": round(roll28_mean, 1),
             "roll28_std": round(roll28_std, 2),
+            "sales_7d": extended.get("sales_7d", 0.0),
+            "sales_14d": extended.get("sales_14d", 0.0),
+            "sales_30d": extended.get("sales_30d", 0.0),
+            "avg_daily_7d": extended.get("avg_daily_7d", 0.0),
+            "avg_daily_14d": extended.get("avg_daily_14d", 0.0),
+            "avg_daily_30d": extended.get("avg_daily_30d", 0.0),
+            "sales_trend": extended.get("sales_trend", 0.0),
+            "history_days": int(extended.get("history_days", 0) or 0),
+            "insufficient_history": not sufficient,
+            "feature_date": row.get("feature_date") if row else None,
         }
-
-    # Handle any newly created catalog products that might not be in base_df
-    for pid, pmeta in db_products.items():
-        if pid not in results:
-            live_stock = max(0, int(live_stocks.get(pid, pmeta["stock"])))
-            results[pid] = {
-                "product_id": pid,
-                "name": pmeta["name"],
-                "category": pmeta["category"],
-                "shelf_section": pmeta["shelf_section"],
-                "stock": live_stock,
-                "lead_days": pmeta["lead_days"],
-                "forecast_units_7d": 7.0,
-                "daily_demand": 1.0,
-                "stockout_prob_3d": 0.5 if live_stock < 2 else 0.1,
-                "days_left": round(live_stock / 1.0, 1),
-                "risk": "urgent" if live_stock <= 0 else ("soon" if live_stock <= 3 else "ok"),
-                "reason": f"New product: Stock is {live_stock}.",
-                "safety_stock": 2.0,
-                "suggested_reorder_qty": max(0, 10 - live_stock),
-                "range_low": 4.0,
-                "range_high": 11.0,
-                "roll28_mean": 1.0,
-                "roll28_std": 0.5,
-            }
 
     _PREDICTIONS_CACHE = results
     return results

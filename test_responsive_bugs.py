@@ -86,9 +86,16 @@ def test_responsive_and_bugs():
 
     # Screen 3: New Order Two Panes on Desktop + Disabled empty button
     assert 'btn-save-order-desktop' in html and 'btn-save-order' in html, "Desktop and mobile save order buttons present"
-    assert 'Tap an item to add it' in html or 'Tap an item to add it' in js, "Empty cart message verified"
+    assert 'Tap an item or scan a barcode to add it' in html or 'Tap an item or scan a barcode to add it' in js, "Empty cart message verified"
     assert 'btn-save-order-desktop' in js, "Desktop save order button wired in JS"
     print("[PASS] Screen New Order: Two panes on desktop and disabled empty order state verified")
+
+    # POS barcode scanning (USB/Bluetooth scanner, camera scanner, unknown-item registration)
+    assert 'id="pos-barcode-input"' in html and 'id="btn-pos-scan-camera"' in html, "POS barcode input and camera button present"
+    assert 'id="modal-pos-scan"' in html and 'id="pos-unknown-form"' in html, "POS scanner modal and new-product form present"
+    assert 'html5-qrcode.min.js' in html, "Barcode scanner library loaded on POS page"
+    assert 'handlePosBarcode' in js and 'createPosUnknownProduct' in js, "POS barcode scan handlers present in JS"
+    print("[PASS] Screen New Order: Barcode input, camera scanner and unknown-product registration verified")
 
     # Screen 4: Unmet two panes
     assert 'view-unmet' in html and 'lg:grid-cols-12' in html, "Unmet two-pane layout verified"
