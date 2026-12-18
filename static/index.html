@@ -52,6 +52,16 @@
     };
   </script>
   <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    @media print {
+      aside, header, nav, #toast-container, #ai-assistant-root, .print\:hidden { display: none !important; }
+      body { background: #ffffff !important; }
+      main { padding: 0 !important; max-width: none !important; margin: 0 !important; }
+      #view-demand { display: flex !important; }
+      section[id^="view-"]:not(#view-demand) { display: none !important; }
+      .shadow-sm, .shadow-lg { box-shadow: none !important; }
+    }
+  </style>
 </head>
 <body class="bg-slate-50 text-on-surface antialiased min-h-screen flex flex-col lg:flex-row overflow-x-hidden">
 
@@ -497,10 +507,25 @@
                 </div>
               </div>
 
+              <!-- Scan / enter barcode to add item quickly -->
+              <div class="pt-3 pb-1">
+                <label for="pos-barcode-input" class="text-[10px] font-bold uppercase tracking-wider text-slate-500 block mb-1">Scan barcode to add item</label>
+                <div class="flex items-stretch gap-1.5">
+                  <div class="relative flex-1 min-w-0">
+                    <span class="material-symbols-outlined text-slate-400 text-[18px] absolute left-2.5 top-2 pointer-events-none">barcode_scanner</span>
+                    <input id="pos-barcode-input" type="text" autocomplete="off" placeholder="Scan or type barcode, press Enter" class="w-full h-10 pl-8 pr-2.5 rounded-lg border border-slate-300 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-primary text-slate-800 placeholder:text-slate-500 font-medium" />
+                  </div>
+                  <button id="btn-pos-scan-camera" type="button" title="Scan with camera" aria-label="Scan barcode with camera" class="h-10 px-3 rounded-lg bg-primary hover:bg-primary-hover text-white flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all flex-shrink-0">
+                    <span class="material-symbols-outlined text-[20px]">photo_camera</span>
+                  </button>
+                </div>
+                <div id="pos-scan-feedback" class="hidden mt-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold" role="status" aria-live="polite"></div>
+              </div>
+
               <!-- Cart Item List (Height fits content) -->
               <div id="pos-cart-items" class="flex flex-col gap-2 my-2 max-h-[360px] overflow-y-auto pr-0.5">
                 <div id="pos-empty-cart" class="py-4 text-center text-slate-600 text-sm font-semibold">
-                  Tap an item to add it
+                  Tap an item or scan a barcode to add it
                 </div>
               </div>
 
@@ -877,10 +902,154 @@
   </dialog>
 
 
+  <!-- ===================================================================
+       POS BARCODE SCANNER MODAL (Camera + Manual + Unknown Product Registration)
+       =================================================================== -->
+  <dialog id="modal-pos-scan" class="fixed inset-x-0 bottom-0 sm:inset-0 m-0 sm:m-auto w-full sm:max-w-[500px] p-0 bg-transparent rounded-t-2xl sm:rounded-2xl backdrop:bg-slate-900/40 z-50">
+    <div class="bg-white text-slate-900 p-5 rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col gap-4 border border-slate-200">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-[17px] text-slate-900">Scan Barcode</h3>
+        <button id="btn-pos-scan-close" onclick="closeModal('modal-pos-scan')" type="button" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <!-- Camera Panel -->
+      <div id="pos-scan-camera-panel" class="flex flex-col gap-3">
+        <div id="pos-scan-reader" class="w-full min-h-[230px]"></div>
+        <div id="pos-scan-placeholder" class="flex flex-col items-center justify-center gap-2 text-slate-500 py-6 hidden">
+          <span class="material-symbols-outlined text-[48px]">photo_camera</span>
+          <span class="text-sm font-semibold">Tap "Start Camera" to begin scanning</span>
+        </div>
+        <div id="pos-scan-camera-hint" class="text-xs text-slate-600 text-center"></div>
+        <div class="flex gap-2">
+          <button id="btn-pos-scan-start" type="button" class="flex-1 min-h-[46px] rounded-xl bg-primary text-white font-bold text-sm shadow-sm hover:bg-primary-hover transition-colors" hidden>Start Camera</button>
+          <button id="btn-pos-scan-stop" type="button" class="flex-1 min-h-[46px] rounded-xl bg-red-600 text-white font-bold text-sm shadow-sm hover:bg-red-700 transition-colors" hidden>Stop Camera</button>
+          <button id="btn-pos-scan-torch" type="button" class="min-w-[46px] h-11 rounded-xl bg-slate-100 text-slate-800 font-bold text-sm flex items-center justify-center gap-1.5 border border-slate-200 transition-colors" hidden>
+            <span class="material-symbols-outlined text-[20px]">flashlight_on</span>
+          </button>
+        </div>
+        <div class="flex gap-2">
+          <input id="pos-scan-manual-input" type="text" placeholder="Or type barcode manually" class="flex-1 h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+          <button id="btn-pos-scan-manual" type="button" class="min-w-[46px] h-11 rounded-xl bg-primary text-white font-bold text-sm flex items-center justify-center shadow-sm active:scale-95 transition-colors">Enter</button>
+        </div>
+        <div id="pos-scan-last" class="rounded-xl border px-3.5 py-2.5 text-xs font-semibold hidden" role="status" aria-live="polite"></div>
+      </div>
+
+      <!-- Unknown Product Registration Form -->
+      <div id="pos-unknown-form" class="flex flex-col gap-3 hidden">
+        <div class="bg-amber-50 border border-amber-200 rounded-xl p-3.5">
+          <div class="flex items-center gap-2 text-amber-800">
+            <span class="material-symbols-outlined text-[20px]">warning</span>
+            <span class="font-bold">Not in catalogue</span>
+          </div>
+          <p class="text-xs text-amber-700 mt-1">Scanned code <code id="pos-unknown-code" class="bg-amber-100 px-1.5 py-0.5 rounded text-sm font-mono"></code> has no match.</p>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs font-bold text-slate-600 block mb-1">Product Name <span class="text-red-500">*</span></label>
+            <input id="pos-new-name" type="text" placeholder="e.g. Quaker Oats 500g" class="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600 block mb-1">Selling Price (₹) <span class="text-red-500">*</span></label>
+            <input id="pos-new-price" type="number" step="0.5" value="40" class="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-xs font-bold text-slate-600 block mb-1">Opening Stock</label>
+            <input id="pos-new-stock" type="number" min="0" value="1" class="w-full h-11 px-3.5 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary" />
+          </div>
+          <div>
+            <label class="text-xs font-bold text-slate-600 block mb-1">Category</label>
+            <select id="pos-new-category" class="w-full h-11 px-3 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary">
+              <option value="General">General</option>
+              <option value="Staples">Staples</option>
+              <option value="Snacks">Snacks</option>
+              <option value="Biscuits">Biscuits</option>
+              <option value="Dairy">Dairy</option>
+              <option value="Beverages">Beverages</option>
+              <option value="Personal Care">Personal Care</option>
+              <option value="Instant Food">Instant Food</option>
+              <option value="Bakery">Bakery</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="text-xs font-bold text-slate-600 block mb-1">Shelf Section</label>
+          <select id="pos-new-section" class="w-full h-11 px-3 bg-slate-50 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-primary">
+            <option value="counter">Counter & Front Rack</option>
+            <option value="aisle">Main Aisle</option>
+            <option value="backroom">Backroom Storage</option>
+          </select>
+        </div>
+        <div class="flex gap-2.5 pt-2">
+          <button id="btn-pos-unknown-cancel" type="button" class="flex-1 min-h-[46px] rounded-xl bg-slate-100 text-slate-800 font-bold text-sm tap-active border border-slate-200 transition-colors">Cancel</button>
+          <button id="btn-pos-unknown-create" type="button" class="flex-1 min-h-[46px] rounded-xl bg-primary text-white font-bold text-sm shadow-sm hover:bg-primary-hover transition-colors">Register &amp; add</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="ai-assistant-root">
+    <button id="ai-launcher" class="ai-launcher" type="button" aria-label="Open Kirana AI Store Assistant" title="Kirana AI Store Assistant">
+      <span class="material-symbols-outlined" aria-hidden="true">auto_awesome</span>
+    </button>
+
+    <section id="ai-panel" class="ai-panel hidden" role="dialog" aria-label="Kirana AI Store Assistant" aria-modal="false">
+      <!-- Header -->
+      <div class="ai-panel-header">
+        <div class="ai-brand">
+          <div class="ai-brand-icon">
+            <span class="material-symbols-outlined" style="font-size:21px" aria-hidden="true">storefront</span>
+          </div>
+          <div>
+            <div class="ai-brand-title">Kirana AI</div>
+            <div class="ai-brand-sub">Store Assistant &bull; Local model</div>
+          </div>
+        </div>
+        <div class="ai-header-actions">
+          <button id="ai-minimize" class="ai-icon-btn" type="button" aria-label="Minimize assistant" title="Minimize">
+            <span class="material-symbols-outlined" aria-hidden="true">remove</span>
+          </button>
+          <button id="ai-close" class="ai-icon-btn" type="button" aria-label="Close assistant" title="Close">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Predefined prompts -->
+      <div id="ai-prompts" class="ai-prompts" aria-label="Suggested questions">
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="Show me a sales overview for the last 7 days.">Sales overview</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="Which products are low on stock?">Low-stock products</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="What are the best-selling products?">Best-selling products</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="Show me the demand forecast for the store.">Demand forecast</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="What should I restock?">Restock recommendations</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="Give me an inventory summary.">Inventory summary</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="Give me the list of product that are not in stock.">Out-of-stock products</button>
+        <button type="button" class="ai-prompt-chip" data-ai-prompt="Give me the list of requested products.">Requested products</button>
+      </div>
+
+      <!-- Scrollable conversation -->
+      <div id="ai-messages" class="ai-messages" aria-live="polite"></div>
+
+      <!-- Message input -->
+      <form id="ai-form" class="ai-input-row" autocomplete="off">
+        <input id="ai-input" class="ai-input" type="text" maxlength="1000" placeholder="Ask about sales, stock, demand..." aria-label="Ask Kirana AI" />
+        <button id="ai-send" class="ai-send-btn" type="submit" aria-label="Send message" title="Send">
+          <span class="material-symbols-outlined" aria-hidden="true">send</span>
+        </button>
+      </form>
+    </section>
+  </div>
+
+
   <!-- Toast Container -->
   <div id="toast-container" class="fixed top-16 lg:top-4 right-0 left-0 sm:left-auto sm:right-6 sm:w-96 px-4 sm:px-0 z-50 pointer-events-none flex flex-col gap-2"></div>
 
+  <!-- Barcode scanner library (camera scanning in POS + /scan page) -->
+  <script src="/static/vendor/html5-qrcode.min.js"></script>
   <!-- Vanilla JS Application Script -->
-  <script src="/static/app.js?v=2.3"></script>
+  <script src="/static/app.js?v=2.6"></script>
 </body>
 </html>

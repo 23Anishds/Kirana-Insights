@@ -3,6 +3,7 @@ Supports PostgreSQL (for high volume, multi-user, and scalable production)
 and SQLite (for zero-setup local edge/embedded deployments).
 """
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
@@ -41,6 +42,119 @@ INITIAL_PRODUCTS = [
     {"product_id": "P117", "name": "Clinic Plus Sachet", "category": "Personal Care", "shelf_section": "counter", "selling_price": 2.0, "cost_price": 1.5, "stock": 53, "lead_days": 2},
     {"product_id": "P118", "name": "Tata Tea 100g", "category": "Beverages", "shelf_section": "counter", "selling_price": 20.0, "cost_price": 16.0, "stock": 29, "lead_days": 2},
 ]
+
+
+# ---------------------------------------------------------------- Barcode helpers
+def ean13_check_digit(body12: str) -> str:
+    """Returns the EAN-13 check digit for a 12-digit body."""
+    total = sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body12))
+    return str((10 - total % 10) % 10)
+
+
+def make_test_ean13(sequence: int) -> str:
+    """Builds a valid, deterministic EAN-13 code using the India GS1 prefix (890)."""
+    body = "890" + f"{int(sequence) % 10**9:09d}"
+    return body + ean13_check_digit(body)
+
+
+def default_barcode_for(product_id: str) -> str:
+    """Deterministic demo barcode derived from a product id such as P101."""
+    match = re.search(r"(\d+)$", str(product_id))
+    sequence = int(match.group(1)) if match else 0
+    if sequence <= 0:
+        sequence = sum(ord(c) for c in str(product_id)) + 1000
+    return make_test_ean13(sequence)
+
+
+def migrate_barcode_schema(conn=None):
+    """Adds products.barcode on existing databases and backfills demo barcodes.
+
+    Safe to call repeatedly: the column and partial unique index are created only
+    when missing, and only products with an empty barcode are filled in.
+    """
+    close_when_done = False
+    if conn is None:
+        conn = get_db()
+        close_when_done = True
+
+    try:
+        with conn:
+            cur = conn.cursor()
+            if DB_ENGINE == "postgresql":
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'products'"
+                )
+                columns = {row[0] for row in cur.fetchall()}
+            else:
+                cur.execute("PRAGMA table_info(products)")
+                # PRAGMA rows are (cid, name, type, notnull, default, pk)
+                columns = {row[1] for row in cur.fetchall()}
+            if "barcode" not in columns:
+                if DB_ENGINE == "postgresql":
+                    conn.execute("ALTER TABLE products ADD COLUMN barcode VARCHAR(64)")
+                else:
+                    conn.execute("ALTER TABLE products ADD COLUMN barcode TEXT")
+
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode "
+                "ON products(barcode) WHERE barcode IS NOT NULL"
+            )
+
+            cur.execute("SELECT barcode FROM products WHERE barcode IS NOT NULL AND barcode != ''")
+            used = {row[0] for row in cur.fetchall()}
+            cur.execute("SELECT product_id FROM products WHERE barcode IS NULL OR barcode = '' ORDER BY product_id")
+            pending = [row[0] for row in cur.fetchall()]
+
+            for index, product_id in enumerate(pending):
+                candidate = default_barcode_for(product_id)
+                bump = 0
+                while candidate in used:
+                    bump += 1
+                    candidate = make_test_ean13(900000000 + index + bump)
+                cur.execute("UPDATE products SET barcode = ? WHERE product_id = ?", (candidate, product_id))
+                used.add(candidate)
+    finally:
+        if close_when_done:
+            conn.close()
+
+
+def ensure_demand_tables(conn=None):
+    """Creates tables used for manual demand-group match corrections."""
+    close_when_done = False
+    if conn is None:
+        conn = get_db()
+        close_when_done = True
+    try:
+        if DB_ENGINE == "postgresql":
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS demand_match_overrides (
+                    id SERIAL PRIMARY KEY,
+                    group_key VARCHAR(255) NOT NULL UNIQUE,
+                    sample_text TEXT,
+                    override_type VARCHAR(20) NOT NULL,
+                    product_id VARCHAR(50),
+                    note TEXT,
+                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+        else:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS demand_match_overrides (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_key TEXT NOT NULL UNIQUE,
+                    sample_text TEXT,
+                    override_type TEXT NOT NULL,
+                    product_id TEXT,
+                    note TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_demand_overrides_group ON demand_match_overrides(group_key);")
+        if close_when_done:
+            conn.commit()
+    finally:
+        if close_when_done:
+            conn.close()
 
 
 class CompatibleRow:
@@ -407,6 +521,10 @@ def init_db():
         init_postgres()
     else:
         init_sqlite()
+    migrate_barcode_schema()
+    from services.features import ensure_feature_tables
+    ensure_feature_tables()
+    ensure_demand_tables()
 
 
 def sync_product_stock(conn, product_id: str):
@@ -624,6 +742,97 @@ def get_unmet_requests():
     rows = [dict(r) for r in cur.fetchall()]
     conn.close()
     return rows
+
+
+def normalise_barcode(raw: Optional[str]) -> str:
+    """Normalises a scanned code: trims, removes spaces and maps UPC-A (12) to EAN-13 (13)."""
+    code = str(raw or "").strip().replace(" ", "")
+    if not code:
+        return ""
+    if code.isdigit():
+        if len(code) == 12:
+            return "0" + code
+        if len(code) in (8, 13):
+            return code
+    return code.upper()
+
+
+def barcode_lookup_candidates(raw: Optional[str]) -> List[str]:
+    """All plausible stored forms for a scanned code (handles UPC-A/EAN-13 variants)."""
+    text = str(raw or "").strip()
+    candidates = {text, normalise_barcode(text)}
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if digits:
+        candidates.add(digits)
+        if len(digits) == 12:
+            candidates.add("0" + digits)
+        if len(digits) == 13 and digits.startswith("0"):
+            candidates.add(digits[1:])
+    candidates.discard("")
+    return list(candidates)
+
+
+def get_product_by_barcode(code: str) -> Optional[Dict[str, Any]]:
+    """Finds a product by scanned barcode, accepting UPC-A/EAN-13 variants."""
+    candidates = barcode_lookup_candidates(code)
+    if not candidates:
+        return None
+
+    conn = get_db()
+    cur = conn.cursor()
+    placeholders = ",".join("?" for _ in candidates)
+    cur.execute(f"SELECT * FROM products WHERE barcode IN ({placeholders}) LIMIT 1", candidates)
+    row = cur.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_demand_overrides():
+    """Returns manual match corrections keyed by demand group key."""
+    conn = get_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT group_key, sample_text, override_type, product_id, note, created_at FROM demand_match_overrides")
+        rows = [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+    return {str(row["group_key"]): row for row in rows}
+
+
+def set_demand_override(group_key: str, override_type: str, product_id: Optional[str], sample_text: str, note: str):
+    conn = get_db()
+    with conn:
+        cur = conn.cursor()
+        if DB_ENGINE == "postgresql":
+            cur.execute("""
+                INSERT INTO demand_match_overrides (group_key, override_type, product_id, sample_text, note)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (group_key) DO UPDATE SET
+                    override_type = EXCLUDED.override_type,
+                    product_id = EXCLUDED.product_id,
+                    sample_text = EXCLUDED.sample_text,
+                    note = EXCLUDED.note,
+                    created_at = CURRENT_TIMESTAMP
+            """, (group_key, override_type, product_id, sample_text, note))
+        else:
+            cur.execute("""
+                INSERT INTO demand_match_overrides (group_key, override_type, product_id, sample_text, note)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(group_key) DO UPDATE SET
+                    override_type = EXCLUDED.override_type,
+                    product_id = EXCLUDED.product_id,
+                    sample_text = EXCLUDED.sample_text,
+                    note = EXCLUDED.note,
+                    created_at = CURRENT_TIMESTAMP
+            """, (group_key, override_type, product_id, sample_text, note))
+
+
+def clear_demand_override(group_key: str):
+    conn = get_db()
+    with conn:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM demand_match_overrides WHERE group_key = ?", (group_key,))
+    conn.close()
 
 
 def create_catalog_product(name: str, price: float, stock: int, category: str = "General", shelf_section: str = "counter"):
